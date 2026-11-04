@@ -43,11 +43,12 @@ func (s *Store) AppendThreadAt(e *ThreadEntry, ts time.Time) error {
 	return nil
 }
 
+// ListThreadByDate selects the UTC day named by date's calendar components.
 func (s *Store) ListThreadByDate(date time.Time) ([]*ThreadEntry, error) {
 	dayStart := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC).Format(timeFmt)
 	dayEnd := time.Date(date.Year(), date.Month(), date.Day()+1, 0, 0, 0, 0, time.UTC).Format(timeFmt)
 	rows, err := s.db.Query(`SELECT id, task_id, timestamp, wing_id, agent, skill, user_input, summary, tokens_used
-		FROM thread_entries WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp`, dayStart, dayEnd)
+		FROM thread_entries WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp, id`, dayStart, dayEnd)
 	if err != nil {
 		return nil, fmt.Errorf("list thread by date: %w", err)
 	}
@@ -64,7 +65,7 @@ func (s *Store) ListThreadByDate(date time.Time) ([]*ThreadEntry, error) {
 
 func (s *Store) ListRecentThread(n int) ([]*ThreadEntry, error) {
 	rows, err := s.db.Query(`SELECT id, task_id, timestamp, wing_id, agent, skill, user_input, summary, tokens_used
-		FROM thread_entries ORDER BY timestamp DESC LIMIT ?`, n)
+		FROM thread_entries ORDER BY timestamp DESC, id DESC LIMIT ?`, n)
 	if err != nil {
 		return nil, fmt.Errorf("list recent thread: %w", err)
 	}
