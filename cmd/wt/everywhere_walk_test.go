@@ -41,6 +41,19 @@ func TestEverywhereWalk(t *testing.T) {
 	}
 	ssh := testssh.New(t)
 	binary := localOnlyFixtureBinary(t, repo, ssh.Root)
+	// Check the physical checklist's CLI forms without starting its gateway or
+	// reading any real paired devices. Keep the native help as syntax evidence.
+	cliHelp := make(map[string]string)
+	for _, args := range [][]string{{"devices"}, {"phone", "serve"}} {
+		command := "wt " + strings.Join(args, " ")
+		probe := exec.CommandContext(t.Context(), binary, append(args, "--help")...)
+		probe.Env = []string{"HOME=" + ssh.Root, "WINGTHING_DIR=" + filepath.Join(ssh.Root, "help-state"), "PATH=" + os.Getenv("PATH")}
+		output, err := probe.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), command+" [") {
+			t.Fatalf("physical checklist CLI %s: %v\n%s", command, err, output)
+		}
+		cliHelp[command] = string(output)
+	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +327,7 @@ func TestEverywhereWalk(t *testing.T) {
 		native[i] = view
 	}
 	if output := os.Getenv("WT_EVERYWHERE_EVIDENCE"); output != "" {
-		wire, err := json.MarshalIndent(map[string]any{"inventory": inventory, "qualified_ssh_read": read, "backend_transcript_search": search, "native_message_receipts": native}, "", "  ")
+		wire, err := json.MarshalIndent(map[string]any{"inventory": inventory, "qualified_ssh_read": read, "backend_transcript_search": search, "native_message_receipts": native, "physical_check_cli_help": cliHelp}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}
