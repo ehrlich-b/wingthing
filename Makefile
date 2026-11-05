@@ -234,7 +234,7 @@ test-run-canary: | web/dist
 
 # Select one or more profiles, e.g. make gate GATE='integration compat'. Real
 # provider profiles are opt-in and fail when their required fixtures are absent.
-# Compatibility uses configured historical baselines v0.144.1 and v0.147.0;
+# Compatibility uses configured historical baselines v0.144.1, v0.147.0 and v0.149.5;
 # WT_COMPAT_BASELINE_REF selects one override (tags must exist in the clone).
 gate: | web/dist
 ifeq ($(strip $(GATE)),)
