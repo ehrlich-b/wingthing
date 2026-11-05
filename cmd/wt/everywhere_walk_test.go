@@ -18,6 +18,7 @@ import (
 	"github.com/ehrlich-b/wingthing/internal/control"
 	"github.com/ehrlich-b/wingthing/internal/eggclient"
 	"github.com/ehrlich-b/wingthing/internal/localmcp"
+	"github.com/ehrlich-b/wingthing/internal/localrelay"
 	"github.com/ehrlich-b/wingthing/internal/relay"
 	"github.com/ehrlich-b/wingthing/internal/sessionrole"
 	"github.com/ehrlich-b/wingthing/internal/sshcontrol"
@@ -68,14 +69,40 @@ func TestEverywhereWalk(t *testing.T) {
 	address := listener.Addr().String()
 	_ = listener.Close()
 	base := "http://" + address
+	evidence := os.Getenv("WT_EVERYWHERE_EVIDENCE")
+	if evidence == "" {
+		evidence = t.TempDir()
+	}
+	if err := os.MkdirAll(evidence, 0700); err != nil {
+		t.Fatal(err)
+	}
 	start := func(i int, label string, args ...string) {
 		t.Helper()
 		if err := config.SaveWingConfig(states[i], &config.WingConfig{Label: label, PhoneFleet: true, AllowUnsandboxed: true, Roost: base}); err != nil {
 			t.Fatal(err)
 		}
 		process := exec.Command(binary, args...)
-		process.Env = []string{"HOME=" + homes[i], "WINGTHING_DIR=" + states[i], "PATH=" + ssh.Root + string(os.PathListSeparator) + os.Getenv("PATH"), "WT_FAKE_SSH_ROOT=" + ssh.Root, "SHELL=/bin/sh", "TERM=xterm-256color", "PYTHONDONTWRITEBYTECODE=1"}
+		process.Env = []string{"HOME=" + homes[i], "WINGTHING_DIR=" + states[i], "PATH=" + ssh.Root + string(os.PathListSeparator) + os.Getenv("PATH"), "WT_FAKE_SSH_ROOT=" + ssh.Root, "SHELL=/bin/sh", "TERM=xterm-256color", "PYTHONDONTWRITEBYTECODE=1", "GOMAXPROCS=2"}
 		process.Dir = homes[i]
+		logPath := filepath.Join(evidence, fmt.Sprintf("wing-%d.log", i))
+		logFile, err := os.Create(logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = logFile.Close() })
+		process.Stdout = logFile
+		ready, done := make(chan struct{}), make(chan error, 1)
+		readyErrors := make(chan error, 1)
+		var readyReader, readyWriter *os.File
+		if i == 0 {
+			readyReader, readyWriter, err = os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = readyReader.Close(); _ = readyWriter.Close() })
+			process.ExtraFiles = []*os.File{readyWriter}
+			process.Env = append(process.Env, localrelay.RoostReadyFDEnv+"=3")
+		}
 		logs, err := process.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -83,14 +110,25 @@ func TestEverywhereWalk(t *testing.T) {
 		if err := process.Start(); err != nil {
 			t.Fatal(err)
 		}
-		ready, done := make(chan struct{}), make(chan error, 1)
+		if i == 0 {
+			_ = readyWriter.Close()
+			go func() {
+				message, err := bufio.NewReader(readyReader).ReadString('\n')
+				if err != nil || message != "ready\n" {
+					readyErrors <- fmt.Errorf("roost readiness event %q: %v", message, err)
+					return
+				}
+				close(ready)
+			}()
+		}
 		go func() {
 			var diagnostics strings.Builder
 			announced := false
 			scanner := bufio.NewScanner(logs)
 			for scanner.Scan() {
 				diagnostics.WriteString(scanner.Text() + "\n")
-				if !announced && strings.Contains(scanner.Text(), "wing: local control ready") {
+				_, _ = fmt.Fprintln(logFile, scanner.Text())
+				if i != 0 && !announced && strings.Contains(scanner.Text(), "wing: local control ready") {
 					announced = true
 					close(ready)
 				}
@@ -101,9 +139,18 @@ func TestEverywhereWalk(t *testing.T) {
 			}
 			done <- err
 		}()
-		t.Cleanup(func() { _ = process.Process.Signal(os.Interrupt); <-done })
+		t.Cleanup(func() {
+			_ = process.Process.Signal(os.Interrupt)
+			<-done
+			if t.Failed() {
+				data, _ := os.ReadFile(logPath)
+				t.Logf("wing %d diagnostics:\n%s", i, data)
+			}
+		})
 		select {
 		case <-ready:
+		case err := <-readyErrors:
+			t.Fatal(err)
 		case err := <-done:
 			done <- err
 			t.Fatalf("wing startup: %v", err)
