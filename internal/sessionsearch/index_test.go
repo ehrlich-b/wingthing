@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,6 +125,74 @@ func TestSessionSearchIndexLongRecords(t *testing.T) {
 				t.Fatalf("full index = %t, want %t", full, !oversized)
 			}
 			assertMatches(t, index, []string{"first", "completion"}, []bool{!oversized, true})
+		})
+	}
+}
+
+func TestSessionSearchIndexResumesAfterOversizedRecords(t *testing.T) {
+	for _, name := range []string{"lifecycle.jsonl", "chat.jsonl.gz"} {
+		t.Run(name, func(t *testing.T) {
+			index, state, dir := indexFixture(t)
+			file, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var out io.Writer = file
+			var gz *gzip.Writer
+			if strings.HasSuffix(name, ".gz") {
+				gz = gzip.NewWriter(file)
+				out = gz
+				defer gz.Close()
+			}
+			oversized := strings.Repeat("x", SourceBudget+(1<<20)) + "\n"
+			for _, text := range []string{"after first", "completion"} {
+				if _, err := io.WriteString(out, oversized); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := out.Write(record(text)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if gz != nil {
+				if err := gz.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			words := []string{"after first", "completion"}
+			if _, full := refresh(t, index, dir, name); full {
+				t.Fatal("skipped records claimed complete search coverage")
+			}
+			assertMatches(t, index, words, []bool{true, false})
+			if err := index.Close(); err != nil {
+				t.Fatal(err)
+			}
+			index, err = Open(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer index.Close()
+			if _, full := refresh(t, index, dir, name); full {
+				t.Fatal("skipped records claimed complete search coverage on retry")
+			}
+			assertMatches(t, index, words, []bool{true, true})
+			if read, full := refresh(t, index, dir, name); read != 0 || full {
+				t.Fatalf("unchanged incomplete source reread=%d, complete=%t", read, full)
+			}
+			if gz != nil {
+				// A migrated cache falls back to rebuilding an older incomplete archive.
+				if _, err := index.db.Exec(`UPDATE sources SET offset=size, archive_pending=NULL; UPDATE text_index SET text=''`); err != nil {
+					t.Fatal(err)
+				}
+				refresh(t, index, dir, name)
+				assertMatches(t, index, words, []bool{true, false})
+				refresh(t, index, dir, name)
+				assertMatches(t, index, words, []bool{true, true})
+			}
+			t.Log("indexed the records following both 13 MiB records and resumed after reopening")
 		})
 	}
 }

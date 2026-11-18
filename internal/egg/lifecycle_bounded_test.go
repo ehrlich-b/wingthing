@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"github.com/ehrlich-b/wingthing/internal/agent"
+	"github.com/ehrlich-b/wingthing/internal/lineio"
 )
 
 func TestLifecycleBoundedReadBudgetCancellationAndJournalIntegrity(t *testing.T) {
 	dir, home, cwd, path := lifecycleFixture(t)
 	lifecycleWrite(t, path, `{"type":"assistant","sessionId":"ours","message":{"role":"assistant","content":[{"type":"text","text":"native DNS helper"}],"stop_reason":"end_turn"}}`+"\n")
 	budget := int64(32)
-	if _, err := TryReadSessionLifecycleBounded(t.Context(), dir, "claude", cwd, home, "ours", true, 0, 10, &budget); !errors.Is(err, errLifecycleReadBudget) {
+	if _, err := TryReadSessionLifecycleBounded(t.Context(), dir, "claude", cwd, home, "ours", true, 0, 10, &budget); !errors.Is(err, lineio.ErrReadBudget) {
 		t.Fatalf("read bound: %v", err)
 	}
 	if budget != 0 {
@@ -33,7 +34,7 @@ func TestLifecycleBoundedReadBudgetCancellationAndJournalIntegrity(t *testing.T)
 		t.Fatal(err)
 	}
 	budget = 16
-	if _, err := TryReadSessionLifecycleBounded(t.Context(), dir, "claude", cwd, home, "ours", true, 0, 10, &budget); !errors.Is(err, errLifecycleReadBudget) {
+	if _, err := TryReadSessionLifecycleBounded(t.Context(), dir, "claude", cwd, home, "ours", true, 0, 10, &budget); !errors.Is(err, lineio.ErrReadBudget) {
 		t.Fatal("journal budget ignored", err)
 	}
 	after, _ := os.ReadFile(filepath.Join(dir, "lifecycle.jsonl"))
@@ -51,11 +52,14 @@ func TestLifecycleBoundedReadBudgetCancellationAndJournalIntegrity(t *testing.T)
 func TestLifecycleBoundedLongRecordThenCompletion(t *testing.T) {
 	for _, tc := range []struct {
 		name, provider, ending string
-		oversized, archived    bool
+		size                   int
+		archived               bool
 	}{
-		{name: "claude_lf", provider: "claude", ending: "\n"},
-		{name: "codex_crlf", provider: "codex", ending: "\r\n"},
-		{name: "codex_archive_oversized", provider: "codex", ending: "\n", oversized: true, archived: true},
+		{name: "claude_lf", provider: "claude", ending: "\n", size: agent.MaxOutputLine},
+		{name: "codex_crlf", provider: "codex", ending: "\r\n", size: agent.MaxOutputLine},
+		{name: "codex_archive_oversized", provider: "codex", ending: "\n", size: agent.MaxOutputLine + 1, archived: true},
+		{name: "claude_over_source_budget", provider: "claude", ending: "\n", size: 13 << 20},
+		{name: "codex_archive_over_shared_budget", provider: "codex", ending: "\n", size: 13 << 20, archived: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, home, cwd, sessionDir := transcriptFixture(t, tc.provider, "ours")
@@ -69,10 +73,8 @@ func TestLifecycleBoundedLongRecordThenCompletion(t *testing.T) {
 				prefix = `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"long row"}]},"padding":"`
 				completion = `{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}`
 			}
-			size := agent.MaxOutputLine
-			if tc.oversized {
-				size++
-			}
+			size := tc.size
+			oversized := size > agent.MaxOutputLine
 			const suffix = `"}`
 			long := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix + tc.ending
 			data := meta + long + completion + tc.ending
@@ -91,7 +93,7 @@ func TestLifecycleBoundedLongRecordThenCompletion(t *testing.T) {
 				lifecycleWrite(t, path, data)
 			}
 
-			const totalBudget = 32 << 20
+			const totalBudget = 12 << 20
 			budget := int64(totalBudget)
 			view, err := TryReadSessionLifecycleBounded(t.Context(), dir, tc.provider, cwd, home, "ours", true, 0, 10, &budget)
 			if err != nil {
@@ -105,10 +107,14 @@ func TestLifecycleBoundedLongRecordThenCompletion(t *testing.T) {
 				t.Fatalf("incomplete import: %+v", view)
 			}
 			row, done := view.Events[wantEvents-2], view.Events[wantEvents-1]
-			if row.SourceOffset != int64(len(meta)+len(long)) || done.SourceOffset != int64(len(data)) || totalBudget-budget != int64(len(data)) {
+			charged := totalBudget - budget
+			if row.SourceOffset != int64(len(meta)+len(long)) || done.SourceOffset != int64(len(data)) {
 				t.Fatalf("incorrect offsets or budget: row=%d done=%d read=%d", row.SourceOffset, done.SourceOffset, totalBudget-budget)
 			}
-			if tc.oversized {
+			if len(data) <= totalBudget && charged != int64(len(data)) || len(data) > totalBudget && (charged < agent.MaxOutputLine || budget <= 0) {
+				t.Fatalf("incorrect byte charge: read=%d remaining=%d", charged, budget)
+			}
+			if oversized {
 				if row.Type != "provider_warning" || !row.Truncated || row.OriginalBytes != int64(len(long)) {
 					t.Fatalf("missing truncation warning: %+v", row)
 				}
@@ -127,7 +133,7 @@ func TestLifecycleBoundedLongRecordThenCompletion(t *testing.T) {
 			if err != nil || !replay.SourceComplete || len(replay.Events) != 0 || replay.HeadCursor != view.HeadCursor {
 				t.Fatalf("reopened import replayed records or could not reach the end: %+v, %v", replay, err)
 			}
-			t.Logf("%s imported through byte %d after a %d-byte record (truncation warning=%t)", tc.provider, done.SourceOffset, size, tc.oversized)
+			t.Logf("%s imported through byte %d after a %d-byte record (truncation warning=%t, charged=%d)", tc.provider, done.SourceOffset, size, oversized, charged)
 		})
 	}
 }

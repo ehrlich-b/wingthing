@@ -68,7 +68,7 @@ func Open(dir string) (*Index, error) {
 	db.SetMaxOpenConns(1)
 	for _, statement := range []string{
 		"PRAGMA page_size=4096", "PRAGMA busy_timeout=250", "PRAGMA journal_mode=DELETE", "PRAGMA max_page_count=16384", "PRAGMA secure_delete=ON",
-		`CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, device INTEGER, inode INTEGER, size INTEGER, modified INTEGER, offset INTEGER, incomplete INTEGER, prefix TEXT NOT NULL DEFAULT '', checkpoint TEXT NOT NULL DEFAULT '', UNIQUE(session,name))`,
+		`CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, device INTEGER, inode INTEGER, size INTEGER, modified INTEGER, offset INTEGER, incomplete INTEGER, prefix TEXT NOT NULL DEFAULT '', checkpoint TEXT NOT NULL DEFAULT '', archive_pending INTEGER, UNIQUE(session,name))`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS text_index USING fts5(text, tokenize='trigram')`,
 	} {
 		if _, err = db.Exec(statement); err != nil {
@@ -101,9 +101,13 @@ func Open(dir string) (*Index, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	for _, name := range []string{"prefix", "checkpoint"} {
-		if !have[name] {
-			if _, err = db.Exec(`ALTER TABLE sources ADD COLUMN ` + name + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+	for _, column := range []struct{ name, definition string }{
+		{"prefix", "TEXT NOT NULL DEFAULT ''"},
+		{"checkpoint", "TEXT NOT NULL DEFAULT ''"},
+		{"archive_pending", "INTEGER"},
+	} {
+		if !have[column.name] {
+			if _, err = db.Exec(`ALTER TABLE sources ADD COLUMN ` + column.name + ` ` + column.definition); err != nil {
 				_ = db.Close()
 				return nil, err
 			}
@@ -180,8 +184,9 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 	defer tx.Rollback()
 	var id, device, inode, size, modified, offset int64
 	var incomplete bool
+	var archivePending sql.NullBool
 	var text, prefix, checkpoint string
-	err = tx.QueryRowContext(ctx, `SELECT s.id,device,inode,size,modified,offset,incomplete,prefix,checkpoint FROM sources s WHERE session=? AND name=?`, session, name).Scan(&id, &device, &inode, &size, &modified, &offset, &incomplete, &prefix, &checkpoint)
+	err = tx.QueryRowContext(ctx, `SELECT id,device,inode,size,modified,offset,incomplete,prefix,checkpoint,archive_pending FROM sources WHERE session=? AND name=?`, session, name).Scan(&id, &device, &inode, &size, &modified, &offset, &incomplete, &prefix, &checkpoint, &archivePending)
 	missing := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !missing {
 		return false, err
@@ -189,7 +194,13 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 	changed := missing || device != int64(stat.Dev) || inode != int64(stat.Ino) || size != info.Size() || modified != info.ModTime().UnixNano()
 	compressed := strings.HasSuffix(name, ".gz")
 	legacy := !missing && !compressed && (prefix == "" || checkpoint == "")
-	if !changed && !legacy && (compressed || offset == info.Size()) {
+	cached := offset == info.Size()
+	if compressed {
+		// Older incomplete snapshots may have stopped at an oversized row.
+		legacy = !missing && incomplete && !archivePending.Valid
+		cached = !archivePending.Bool
+	}
+	if !changed && !legacy && cached {
 		return !incomplete, nil
 	}
 	discard := func() (bool, error) {
@@ -211,7 +222,7 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 		}
 		return false, nil
 	}
-	reset := missing || legacy || device != int64(stat.Dev) || inode != int64(stat.Ino) || info.Size() < size || (info.Size() == size && modified != info.ModTime().UnixNano()) || compressed
+	reset := missing || legacy || device != int64(stat.Dev) || inode != int64(stat.Ino) || info.Size() < size || (info.Size() == size && modified != info.ModTime().UnixNano()) || (compressed && changed)
 	fingerprintBytes := int64(0)
 	if !reset && changed {
 		currentPrefix, currentCheckpoint, read, e := sourceFingerprints(ctx, f, offset, budget)
@@ -248,24 +259,39 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 	// Reserve at most two small samples for the final checkpoint.
 	limit := min(max(*budget-2048, 0), int64(SourceBudget)-fingerprintBytes-2048)
 	if limit <= 0 {
-		return discard()
+		if changed || reset {
+			return discard()
+		}
+		return false, nil
 	}
-	limited := &io.LimitedReader{R: reader, N: limit}
-	r := bufio.NewReaderSize(limited, 4096)
-	partial := false
+	remaining := limit
+	meter := lineio.NewReadBudget(ctx, &remaining)
+	r := bufio.NewReader(meter.Wrap(reader))
+	defer func() { *budget -= limit - remaining }()
+	if compressed && offset > 0 {
+		// A pending archive stores its last complete decompressed offset.
+		if err := meter.Replay(r, offset); err != nil {
+			return false, err
+		}
+	}
+	partial, budgetReached := false, false
 	var b strings.Builder
 	b.WriteString(text)
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		line, bytes, oversized, readErr := lineio.ReadRecord(r, RecordLimit)
+		line, bytes, oversized, readErr := meter.ReadRecord(r, RecordLimit)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		if bytes == 0 && readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
 			partial = true
-			if readErr != io.EOF {
+			budgetReached = errors.Is(readErr, lineio.ErrReadBudget)
+			if readErr != io.EOF && !budgetReached {
 				incomplete = true
 			}
 			break
@@ -292,12 +318,10 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 		b.WriteString(value)
 		b.WriteByte('\n')
 	}
-	*budget -= limit - limited.N
-	if limited.N == 0 {
-		partial = true
-	}
 	if compressed {
-		offset = info.Size()
+		if partial && !budgetReached {
+			incomplete = true
+		}
 	} else {
 		var e error
 		prefix, checkpoint, _, e = sourceFingerprints(ctx, f, offset, budget)
@@ -324,11 +348,7 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 	if _, err := tx.ExecContext(ctx, `INSERT INTO text_index(rowid,text) VALUES(?,?)`, id, b.String()); err != nil {
 		return false, err
 	}
-	// A gzip source cannot resume decompression at an arbitrary byte offset.
-	if compressed && partial {
-		incomplete = true
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sources SET device=?,inode=?,size=?,modified=?,offset=?,incomplete=?,prefix=?,checkpoint=? WHERE id=?`, int64(stat.Dev), int64(stat.Ino), info.Size(), info.ModTime().UnixNano(), offset, incomplete, prefix, checkpoint, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sources SET device=?,inode=?,size=?,modified=?,offset=?,incomplete=?,prefix=?,checkpoint=?,archive_pending=? WHERE id=?`, int64(stat.Dev), int64(stat.Ino), info.Size(), info.ModTime().UnixNano(), offset, incomplete, prefix, checkpoint, compressed && budgetReached, id); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
