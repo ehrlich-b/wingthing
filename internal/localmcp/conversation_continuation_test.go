@@ -70,6 +70,26 @@ func continuationRequest(source, input, request string) json.RawMessage {
 	return data
 }
 
+func TestArchivedCoordinatorModelLongRecords(t *testing.T) {
+	for _, size := range []int{agentpkg.MaxOutputLine, agentpkg.MaxOutputLine + 1} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			cfg := &config.Config{Dir: testsocket.Dir(t)}
+			const prefix = `{"type":"assistant","message":{"model":"claude-old"},"padding":"`
+			const suffix = `"}`
+			long := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
+			next := `{"type":"assistant","message":{"model":"` + continuationModel + `"}}`
+			data, want := long+"\r\n", "claude-old"
+			if size > agentpkg.MaxOutputLine {
+				data, want = data+next+"\n", continuationModel
+			}
+			dir := writeResumeSessionFixture(t, cfg, "source", "owner", "claude", cfg.Dir, "provider", data)
+			if got := archivedCoordinatorModel(dir); got != want {
+				t.Fatalf("archived model = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestHeadlessContinuationAdvertisementEligibility(t *testing.T) {
 	for _, name := range []string{"ended owned resumable", "active", "foreign principal", "foreign browser owner", "child", "missing provider", "provider mismatch", "missing archive", "unverified provider", "unknown model", "other agent", "superseded", "bound MCP", "shared host", "path revoked"} {
 		t.Run(name, func(t *testing.T) {

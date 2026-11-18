@@ -70,6 +70,11 @@ while True:
  hook('SessionStart',source='startup')
  turn='fake-turn'
  hook('UserPromptSubmit',turn_id=turn,prompt=prompt)
+ if model=='fixture-long-line':
+  prefix=b'{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"'
+  suffix=b'"}}'
+  output=memoryview(prefix+b'x'*(1048576-len(prefix)-len(suffix))+suffix+b'\r\n')
+  while output: output=output[os.write(1,output):]
  with open(os.path.join(os.environ['HOME'],'..','completion-gate'),'rb') as gate: gate.read(1)
  payload={'type':'agent-turn-complete','thread-id':thread,'turn-id':turn,'input-messages':[prompt],'last-assistant-message':'Fake Codex '+model+': Ω🙂 '+prompt}
  subprocess.run(notify+[json.dumps(payload)],check=True)
@@ -117,7 +122,11 @@ func TestBuiltWTStdioWingEggFakeCodexTaskResult(t *testing.T) {
 }
 
 func TestBuiltWTStdioWingEggFakeCodexUnboundedResult(t *testing.T) {
-	testBuiltWTStdioWingEggFakeCodexTimeout(t, false, false, 0)
+	testBuiltWTStdioWingEggFakeCodexTimeout(t, false, false, 0, false)
+}
+
+func TestBuiltWTAgentRunLongJSONThenCompletion(t *testing.T) {
+	testBuiltWTStdioWingEggFakeCodexTimeout(t, false, false, 30, true)
 }
 
 func testBuiltWTStdioWingEggFakeCodex(t *testing.T, modal bool) {
@@ -125,10 +134,10 @@ func testBuiltWTStdioWingEggFakeCodex(t *testing.T, modal bool) {
 }
 
 func testBuiltWTStdioWingEggFakeCodexMode(t *testing.T, modal, nativeTask bool) {
-	testBuiltWTStdioWingEggFakeCodexTimeout(t, modal, nativeTask, 30)
+	testBuiltWTStdioWingEggFakeCodexTimeout(t, modal, nativeTask, 30, false)
 }
 
-func testBuiltWTStdioWingEggFakeCodexTimeout(t *testing.T, modal, nativeTask bool, timeout int) {
+func testBuiltWTStdioWingEggFakeCodexTimeout(t *testing.T, modal, nativeTask bool, timeout int, longLine bool) {
 	t.Helper()
 	repo, err := filepath.Abs("../..")
 	if err != nil {
@@ -308,6 +317,9 @@ func testBuiltWTStdioWingEggFakeCodexTimeout(t *testing.T, modal, nativeTask boo
 		}
 	}()
 	model := "fixture-model"
+	if longLine {
+		model = "fixture-long-line"
+	}
 	if modal {
 		model, timeout = "fixture-modal", 10
 	}
@@ -495,8 +507,14 @@ func testBuiltWTStdioWingEggFakeCodexTimeout(t *testing.T, modal, nativeTask boo
 	}
 	wire, _ = json.Marshal(map[string]any{"run_id": id})
 	result, denied, err := client.Call(t.Context(), "agent_result", wire)
-	if err != nil || denied || result["output"] != "Fake Codex fixture-model: Ω🙂 fixture request" || result["turn_id"] != "fake-turn" {
+	if err != nil || denied || result["output"] != "Fake Codex "+model+": Ω🙂 fixture request" || result["turn_id"] != "fake-turn" {
 		t.Fatalf("native result: %v %v", result, err)
+	}
+	if longLine {
+		t.Logf("agent_run status=%s, finished_at=%s, turn_id=%s after a 1 MiB JSON line", result["status"], result["finished_at"], result["turn_id"])
+		if result["finished_at"] == nil {
+			t.Fatal("completed run has no finished_at timestamp")
+		}
 	}
 	if nativeTask && !reflect.DeepEqual(nativeResult["structuredContent"], result) {
 		t.Fatalf("tasks/result differs from agent_result: %v vs %v", nativeResult, result)

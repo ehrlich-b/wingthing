@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	agentpkg "github.com/ehrlich-b/wingthing/internal/agent"
+	"github.com/ehrlich-b/wingthing/internal/lineio"
 	"github.com/ehrlich-b/wingthing/internal/sandbox"
 	"github.com/ehrlich-b/wingthing/internal/sessionrole"
 
@@ -151,32 +152,11 @@ func openLifecycleJournalWithLock(dir string, lockFlags int, budgets ...*lifecyc
 }
 
 func readLifecycleLine(r *bufio.Reader) ([]byte, error) {
-	data, _, oversized, err := readNativeLifecycleLine(r)
-	if oversized {
+	data, size, err := lineio.Read(r, maxLifecycleRecord)
+	if size > maxLifecycleRecord {
 		return nil, errors.New("lifecycle record exceeds 1 MiB")
 	}
 	return data, err
-}
-
-// Drain oversized native rows without retaining their bodies. The consumed byte
-// count lets the warning and import position commit together in the journal.
-func readNativeLifecycleLine(r *bufio.Reader) ([]byte, int64, bool, error) {
-	var data []byte
-	var size int64
-	oversized := false
-	for {
-		chunk, err := r.ReadSlice('\n')
-		size += int64(len(chunk))
-		if size > maxLifecycleRecord {
-			data = nil
-			oversized = true
-		} else if !oversized {
-			data = append(data, chunk...)
-		}
-		if err != bufio.ErrBufferFull {
-			return data, size, oversized, err
-		}
-	}
 }
 
 func (j *lifecycleJournal) close() {
@@ -805,7 +785,7 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 	}
 	if agent == "codex" {
 		r := bufio.NewReader(j.boundedReader(reader))
-		first, err := readLifecycleLine(r)
+		first, err := r.ReadBytes('\n')
 		var meta struct {
 			Type    string `json:"type"`
 			Payload struct {
@@ -844,8 +824,8 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 	}
 	r := bufio.NewReader(j.boundedReader(reader))
 	for count := 0; count < 500; count++ {
-		line, size, oversized, readErr := readNativeLifecycleLine(r)
-		if readErr == io.EOF && !oversized {
+		line, size, oversized, readErr := lineio.ReadRecord(r, agentpkg.MaxOutputLine)
+		if readErr == io.EOF {
 			if size == 0 {
 				return nil
 			}
@@ -861,7 +841,7 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		event := SessionEvent{Type: "provider_event", Source: agent + "_transcript", SourceKey: "transcript", SourceOffset: offset, ProviderSessionID: id}
 		if oversized || readErr == io.EOF {
 			event.Type = "provider_warning"
-			event.Reason = "native transcript record exceeds 1 MiB; skipped"
+			event.Reason = "native transcript record exceeds 8 MiB; skipped"
 			if !oversized {
 				event.Reason = "unterminated native transcript record after provider exit; skipped"
 			}

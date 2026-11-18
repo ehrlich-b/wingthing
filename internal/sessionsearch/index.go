@@ -10,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ehrlich-b/wingthing/internal/lineio"
 
 	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
@@ -21,9 +24,9 @@ import (
 
 const (
 	ReadBudget   = 32 << 20
-	SourceBudget = 8 << 20
+	SourceBudget = 12 << 20
 	TextLimit    = 256 << 10
-	RecordLimit  = 1 << 20
+	RecordLimit  = 8 << 20
 )
 
 type Index struct{ db *sql.DB }
@@ -256,24 +259,7 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		line, readErr := r.ReadSlice('\n')
-		// Assemble ordinary records while bounding a single record. Oversized
-		// records are skipped to the newline, never fed into JSON or regex work.
-		bytes := int64(len(line))
-		oversized := false
-		if readErr == bufio.ErrBufferFull {
-			line = append([]byte(nil), line...)
-		}
-		for readErr == bufio.ErrBufferFull {
-			next, e := r.ReadSlice('\n')
-			bytes += int64(len(next))
-			if len(line)+len(next) <= RecordLimit && !oversized {
-				line = append(line, next...)
-			} else {
-				oversized = true
-			}
-			readErr = e
-		}
+		line, bytes, oversized, readErr := lineio.ReadRecord(r, RecordLimit)
 		if bytes == 0 && readErr == io.EOF {
 			break
 		}
@@ -286,6 +272,7 @@ func (i *Index) Refresh(ctx context.Context, session, dir, name string, budget *
 		}
 		offset += bytes
 		if oversized {
+			slog.Warn("oversized session search record skipped", "record_bytes", bytes, "limit", RecordLimit)
 			incomplete = true
 			continue
 		}

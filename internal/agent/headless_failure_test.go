@@ -143,18 +143,15 @@ func TestHeadlessFailurePrecedenceAndExit(t *testing.T) {
 	}
 }
 
-func TestHeadlessFailurePreservesReadError(t *testing.T) {
+func TestHeadlessFailurePreservesProviderErrorAfterOversizedEvent(t *testing.T) {
 	for _, provider := range headlessProviders() {
 		t.Run(provider.name, func(t *testing.T) {
 			generic := `{"type":"error","message":"` + headlessSecret + `"}`
-			oversized := headlessTextEvent(provider.name, strings.Repeat("x", maxProviderLine))
+			oversized := headlessTextEvent(provider.name, strings.Repeat("x", MaxOutputLine))
 			stream := runHeadlessFixture(t, provider.a, headlessTextEvent(provider.name, "partial")+"\n"+generic+"\n"+oversized, headlessSecret, 7)
 			assertHeadlessFailure(t, stream.Err(), provider.name, ProviderError, 7)
-			if !strings.Contains(stream.Err().Error(), "event skipped") {
-				t.Fatalf("missing read error: %v", stream.Err())
-			}
 			if stream.Text() != "partial" {
-				t.Fatal("partial output lost on read failure")
+				t.Fatal("partial output lost after oversized event")
 			}
 		})
 	}

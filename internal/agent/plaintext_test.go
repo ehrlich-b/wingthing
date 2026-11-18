@@ -23,7 +23,7 @@ func plaintextProviders() map[string]Agent {
 func TestPlaintextPreservesBytes(t *testing.T) {
 	for name, provider := range plaintextProviders() {
 		t.Run(name, func(t *testing.T) {
-			for _, text := range []string{"first\n\nlast", "\n\n", "first\r\n\r\nlast\r", "", "hello 世界\n", strings.Repeat("x", maxProviderLine+1)} {
+			for _, text := range []string{"first\n\nlast", "\n\n", "first\r\n\r\nlast\r", "", "hello 世界\n", strings.Repeat("x", (1<<20)+1)} {
 				stream := runFakeProvider(t, provider, text)
 				if err := stream.Err(); err != nil {
 					t.Fatal(err)

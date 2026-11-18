@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/auth"
 	"github.com/ehrlich-b/wingthing/internal/testsocket"
 	"github.com/ehrlich-b/wingthing/internal/ws"
@@ -703,11 +704,28 @@ func TestLifecycleStoppedProcessExitOverridesNativeState(t *testing.T) {
 	}
 }
 
+func TestLifecycleParsesLongNativeRecord(t *testing.T) {
+	dir, home, cwd, path := lifecycleFixture(t)
+	prefix := `{"type":"assistant","sessionId":"ours","message":{"role":"assistant","content":"long row"},"padding":"`
+	suffix := `"}`
+	long := prefix + strings.Repeat("x", agent.MaxOutputLine-len(prefix)-len(suffix)) + suffix
+	after := `{"type":"assistant","sessionId":"ours","message":{"role":"assistant","content":"done","stop_reason":"end_turn"}}`
+	lifecycleWrite(t, path, long+"\r\n"+after+"\n")
+	v := lifecycleRead(t, dir, home, cwd, 0, 10)
+	if len(v.Events) != 2 || v.Events[0].Text != "long row" || v.Events[0].OriginalBytes != int64(len(long)+2) || v.Events[1].Text != "done" {
+		t.Fatalf("long record or following completion lost: %+v", v.Events)
+	}
+}
+
 func TestLifecycleSkipsOversizedNativeRecordsAndPersistsProgress(t *testing.T) {
 	for _, hooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("hooks=%t", hooks), func(t *testing.T) {
 			dir, home, cwd, path := lifecycleFixture(t)
-			oversized := strings.Repeat("x", 3*maxLifecycleRecord) + "\n"
+			limit := agent.MaxOutputLine
+			if hooks {
+				limit = maxLifecycleRecord
+			}
+			oversized := strings.Repeat("x", limit+1) + "\n"
 			if hooks {
 				lifecycleHook(t, home, filepath.Base(dir), "seq.00000000000000000001", oversized)
 				lifecycleHook(t, home, filepath.Base(dir), "seq.00000000000000000002", `{"session_id":"ours","hook_event_name":"UserPromptSubmit","prompt":"after large row"}`)
