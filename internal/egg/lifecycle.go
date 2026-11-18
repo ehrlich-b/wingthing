@@ -783,9 +783,16 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
+	// Charge each source read once. Codex replays the validated metadata and
+	// buffered bytes without charging them again when parsing the records.
+	sourceReader := j.boundedReader(reader)
+	reader = sourceReader
 	if agent == "codex" {
-		r := bufio.NewReader(j.boundedReader(reader))
+		r := bufio.NewReader(reader)
 		first, err := r.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return err
+		}
 		var meta struct {
 			Type    string `json:"type"`
 			Payload struct {
@@ -802,12 +809,12 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		if e != nil || info.Size() < offset {
 			return errors.New("provider transcript was truncated")
 		}
-		reader = source
 		if _, err := source.Seek(offset, io.SeekStart); err != nil {
 			return err
 		}
+		reader = sourceReader
 	} else if offset > 0 {
-		if _, err = io.CopyN(io.Discard, j.boundedReader(reader), offset); err != nil {
+		if _, err = io.CopyN(io.Discard, reader, offset); err != nil {
 			return fmt.Errorf("provider transcript was truncated: %w", err)
 		}
 	}
@@ -822,7 +829,7 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 			}
 		}
 	}
-	r := bufio.NewReader(j.boundedReader(reader))
+	r := bufio.NewReader(reader)
 	for count := 0; count < 500; count++ {
 		line, size, oversized, readErr := lineio.ReadRecord(r, agentpkg.MaxOutputLine)
 		if readErr == io.EOF {

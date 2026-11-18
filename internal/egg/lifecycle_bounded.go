@@ -5,10 +5,15 @@ import (
 	"errors"
 	"io"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"golang.org/x/sys/unix"
 )
 
 var errLifecycleReadBudget = errors.New("lifecycle search read budget reached")
+
+// The per-session read budget also covers the journal, hooks, record endings
+// and subsequent events. The catalog's shared budget still bounds each scan.
+const maxLifecycleSourceBytes = agent.MaxOutputLine + (4 << 20)
 
 // TryReadSessionLifecycleBounded preserves native identity and journal locking,
 // while sharing the catalog's finite budget and cancellation across imports.
@@ -19,7 +24,7 @@ func TryReadSessionLifecycleBounded(ctx context.Context, dir, agent, cwd, home, 
 	if err := ctx.Err(); err != nil {
 		return SessionView{}, err
 	}
-	budget := &lifecycleReadBudget{ctx: ctx, remaining: remaining, sourceRemaining: 8 << 20}
+	budget := &lifecycleReadBudget{ctx: ctx, remaining: remaining, sourceRemaining: maxLifecycleSourceBytes}
 	return readSessionLifecycle(dir, agent, cwd, home, providerID, alive, after, limit, unix.LOCK_EX|unix.LOCK_NB, budget)
 }
 

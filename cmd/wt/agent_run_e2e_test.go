@@ -511,10 +511,10 @@ func testBuiltWTStdioWingEggFakeCodexTimeout(t *testing.T, modal, nativeTask boo
 		t.Fatalf("native result: %v %v", result, err)
 	}
 	if longLine {
-		t.Logf("agent_run status=%s, finished_at=%s, turn_id=%s after a 1 MiB JSON line", result["status"], result["finished_at"], result["turn_id"])
-		if result["finished_at"] == nil {
-			t.Fatal("completed run has no finished_at timestamp")
+		if result["status"] != "done" || result["finished_at"] == nil {
+			t.Fatalf("agent_run did not finish: %v", result)
 		}
+		t.Logf("agent_run status=%s, finished_at=%s, turn_id=%s after a 1 MiB JSON line", result["status"], result["finished_at"], result["turn_id"])
 	}
 	if nativeTask && !reflect.DeepEqual(nativeResult["structuredContent"], result) {
 		t.Fatalf("tasks/result differs from agent_result: %v vs %v", nativeResult, result)
