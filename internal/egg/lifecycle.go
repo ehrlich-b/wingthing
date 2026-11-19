@@ -26,6 +26,7 @@ import (
 )
 
 const maxLifecycleRecord = 1 << 20
+const maxLifecycleID = 240
 
 // Leave room below 512 KiB for AES-GCM, base64 and the tunnel response wrapper.
 const maxLifecycleResponse = 350 << 10
@@ -437,7 +438,7 @@ func claudeLifecycleArgs(args []string, home, sessionID, providerID, cwd string,
 }
 
 func validLifecycleID(id string) bool {
-	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, "\x00\r\n") && len(id) <= 240
+	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, "\x00\r\n") && len(id) <= maxLifecycleID
 }
 
 func recordedCodexSessionID(events []SessionEvent) string {
@@ -781,22 +782,20 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 	r := bufio.NewReader(sourceReader)
 	var first []byte
 	var firstSize int64
+	var firstOversized bool
 	if agent == "codex" {
-		first, err = r.ReadBytes('\n')
-		if err != nil && err != io.EOF {
+		first, firstSize, firstOversized, err = budget.InspectRecord(r, agentpkg.MaxOutputLine, func(record io.Reader) error {
+			return validateCodexTranscriptIdentity(record, id)
+		})
+		if err == io.EOF {
+			return errCodexTranscriptIdentity
+		}
+		if err != nil {
 			return err
 		}
-		var meta struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID string `json:"id"`
-			} `json:"payload"`
-		}
-		if err != nil || json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != id {
-			return errors.New("Codex transcript does not match the recorded provider session")
-		}
-		firstSize = int64(len(first))
-		first = bytes.TrimSuffix(bytes.TrimSuffix(first, []byte{'\n'}), []byte{'\r'})
+	}
+	if offset > 0 && offset < firstSize {
+		return errors.New("provider transcript was truncated")
 	}
 	if offset > 0 && gz == nil && source != nil {
 		info, e := source.Stat()
@@ -808,15 +807,12 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		}
 		r.Reset(sourceReader)
 	} else if offset > 0 {
-		if offset < firstSize {
-			return errors.New("provider transcript was truncated")
-		}
 		if err = budget.Replay(r, offset-firstSize); err != nil {
 			return fmt.Errorf("provider transcript was truncated: %w", err)
 		}
 	}
 	if offset > 0 {
-		first = nil
+		first, firstSize = nil, 0
 	}
 	startOffset := offset
 	// Restore transcript context independently of hooks, including across the
@@ -835,9 +831,9 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		var size int64
 		var oversized bool
 		var readErr error
-		if first != nil {
-			oversized = len(first) > agentpkg.MaxOutputLine
-			line, size, first = first, firstSize, nil
+		if firstSize > 0 {
+			line, size, oversized = first, firstSize, firstOversized
+			first, firstSize = nil, 0
 		} else {
 			line, size, oversized, readErr = budget.ReadRecord(r, agentpkg.MaxOutputLine)
 		}
