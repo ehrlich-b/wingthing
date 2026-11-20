@@ -181,6 +181,9 @@ func TestUpgradeLiveSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	scratch := filepath.Join(repo, ".scratch")
+	if configured := os.Getenv("WT_FIXTURE_SCRATCH"); configured != "" {
+		scratch = configured
+	}
 	if err := os.MkdirAll(scratch, 0700); err != nil {
 		t.Fatal(err)
 	}

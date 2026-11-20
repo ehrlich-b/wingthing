@@ -65,7 +65,11 @@ func TestEverywhereWalk(t *testing.T) {
 		}
 	}
 	write(filepath.Join(ssh.Root, "claude"), "#!"+python+"\n"+testprovider.EverywhereClaude, 0700)
-	states := []string{testprovider.ShortStateDir(t, filepath.Join(repo, ".scratch")), testprovider.ShortStateDir(t, filepath.Join(repo, ".scratch"))}
+	scratch := filepath.Join(repo, ".scratch")
+	if configured := os.Getenv("WT_FIXTURE_SCRATCH"); configured != "" {
+		scratch = configured
+	}
+	states := []string{testprovider.ShortStateDir(t, scratch), testprovider.ShortStateDir(t, scratch)}
 	homes := []string{filepath.Join(ssh.Root, "mac"), filepath.Join(ssh.Root, "desktop")}
 	for i := range states {
 		if err := os.Mkdir(homes[i], 0700); err != nil {

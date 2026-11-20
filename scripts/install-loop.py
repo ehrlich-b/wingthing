@@ -191,7 +191,7 @@ def worker(binary, kill_check):
         emit("step", name=name, milliseconds=steps[name])
         return value
 
-    scratch = REPO / ".scratch"
+    scratch = Path(os.environ.get("WT_FIXTURE_SCRATCH", REPO / ".scratch"))
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="i-", dir=scratch) as temporary:
         root = Path(temporary)
