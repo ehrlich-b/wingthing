@@ -46,7 +46,7 @@ func TestCompatDefaultBaselines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "v0.144.1\nv0.147.0\n" {
+	if string(data) != "v0.144.1\nv0.147.0\nv0.149.5\n" {
 		t.Fatalf("default baselines = %q", data)
 	}
 }

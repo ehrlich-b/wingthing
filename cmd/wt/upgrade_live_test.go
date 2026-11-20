@@ -151,7 +151,7 @@ func upgradeCopy(t *testing.T, source, target string) {
 func upgradeBuild(t *testing.T, dir, version string) string {
 	t.Helper()
 	binary := filepath.Join(dir, "wt-"+version)
-	build := exec.CommandContext(t.Context(), "nice", "-n", "10", filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-p", "2", "-buildvcs=false", "-ldflags", "-X main.version="+version, "-o", binary, "./cmd/wt")
+	build := exec.CommandContext(t.Context(), "nice", "-n", "10", "go", "build", "-p", "2", "-buildvcs=false", "-ldflags", "-X main.version="+version, "-o", binary, "./cmd/wt")
 	build.Dir = "../.."
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, output)
