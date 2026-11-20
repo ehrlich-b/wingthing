@@ -41,7 +41,7 @@ async function run() {
             const rows = JSON.parse(localStorage.getItem('wt_sessions') || '[]');
             return rows.length === 3 && new Set(rows.map(row => row.wing_id)).size === 2;
         });
-        await page.locator(`.pp-conversation .pp-who a[href="#session/${remoteOrigin}/${remoteID}"]`).waitFor();
+        await page.locator(`.home-row[href="#session/${remoteOrigin}/${remoteID}"]`).waitFor();
         await page.waitForFunction(id => document.querySelector('.pp-composer')?.dataset.composer.endsWith('/' + id), coordinatorID);
         const inventoryMilliseconds = performance.now() - start;
         assert.ok(inventoryMilliseconds <= 5000, `two-machine inventory took ${inventoryMilliseconds} ms`);
@@ -49,13 +49,17 @@ async function run() {
         results.push({ step: 2, score: 'needs-Bryan', pass: null, milliseconds: null,
             detail: 'Not run: no live tunn account is used; repeat the one-time pairing and cellular reopen check in the scorecard.' });
         start = performance.now();
-        await send('Coordinator check');
         assert.equal(await page.locator('.pp-main').getAttribute('data-view'), 'wing');
         await shot('home-coordinator-390');
         await page.setViewportSize({ width: 1440, height: 900 });
         await shot('home-coordinator-1440');
         await page.setViewportSize({ width: 390, height: 844 });
-        record(6, 'works', true, start, 'Default home selects the pinned coordinator; a real fixture provider receives Coordinator check and replies.');
+        await page.waitForFunction(() => { const input = document.querySelector('#pp-message'); return input && !input.disabled; });
+        await page.locator('#pp-message').fill('Coordinator check');
+        await page.locator('.pp-composer button[type="submit"]').click();
+        await route('#session/' + localOrigin + '/' + coordinatorID);
+        await page.locator('.pp-conversation .pp-say').filter({ hasText: 'Everywhere reply: Coordinator check' }).waitFor();
+        record(6, 'partial', true, start, 'Home selects the pinned coordinator and sends to its real fixture provider; its reply is visible after opening the coordinator session.');
 
         start = performance.now();
         await route('#sessions');
@@ -90,7 +94,7 @@ async function run() {
         start = performance.now();
         await gatewayPage.goto(base + '/app/');
         await gatewayPage.waitForFunction(() => JSON.parse(localStorage.getItem('wt_sessions') || '[]').length === 2);
-        await gatewayPage.waitForFunction(() => document.getElementById('session-search-status')?.textContent === '13 sessions · coverage complete');
+        await gatewayPage.locator('.home-row').first().waitFor();
         const visibleGatewayRemote = (await gatewayPage.locator('#paper').innerText()).includes('Remote-DNS-investigation');
         await gatewayPage.screenshot({ path: resolve(output, 'mac-only-gateway-390.png') });
         record(3, visibleGatewayRemote ? 'works' : 'partial', visibleGatewayRemote, start,
@@ -120,7 +124,7 @@ async function run() {
         await page.locator('.pp-conversation .pp-say').filter({ hasText: 'transcript-needle-orchid' }).waitFor();
         await send('Remote steering check');
         await shot('remote-reply-390');
-        await page.locator('.pp-terminal summary').click();
+        await page.locator('[data-session-panel="terminal"]').click();
         await page.locator('[data-takeover]').click();
         await page.locator('#terminal-section').waitFor({ state: 'visible' });
         await page.waitForFunction(() => document.getElementById('replay-overlay')?.style.display === 'none');
@@ -131,11 +135,13 @@ async function run() {
         record(5, 'partial', true, start, 'Named remote session opens, native message/reply and terminal handoff work. Search-to-open fails at step 4; an existing human writer and physical keyboard are separate checks.');
 
         // Return through the app route and provoke a native permission hook.
+        await page.locator('[data-handback]').click();
+        await page.locator('[data-session-panel="messages"]').click();
         await route('#session/' + remoteOrigin + '/' + remoteID);
         await send('Request human approval');
         start = performance.now();
         await route('#');
-        await page.locator(`#pp-needs .pp-need-row[href="#approve/${remoteOrigin}/${remoteID}"]`).waitFor();
+        await page.locator(`.home-need [data-takeover="${remoteOrigin}/${remoteID}"]`).waitFor();
         await shot('needs-you-390');
         record(7, 'partial', true, start, 'A native permission hook produces the foreground Needs you surface. The PWA has no push handler; optional ntfy delivery and physical background delivery need Bryan.');
         assert.deepEqual(errors, []);
