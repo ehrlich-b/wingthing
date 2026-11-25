@@ -180,8 +180,13 @@ func bindWingAttachment(version string, sessions *wingsession.Service, owner str
 
 // AttachWingIO only presents a stream; the wing resolves identity and sessions.
 func AttachWingIO(ctx context.Context, dir, clientName, session string, input io.Reader, output io.Writer, options egg.AttachOptions) (bool, error) {
-	return eggclient.AttachStreamIO(ctx, session, input, output, options, func(ctx context.Context, options egg.AttachOptions) (eggclient.SessionStream, error) {
-		stream, _, err := controlsocket.DialAttachment(ctx, dir, controlsocket.Hello{Client: clientName, Attach: &controlsocket.Attachment{NativeTerminal: options.NativeTerminal, Session: session, ReadOnly: options.ReadOnly, Takeover: options.Takeover, Rows: options.Rows, Cols: options.Cols}})
-		return stream, err
+	var wingID string
+	return eggclient.AttachReconnectingIO(ctx, session, input, output, options, func(ctx context.Context, id string, exact bool, opts egg.AttachOptions) (eggclient.SessionStream, error) {
+		stream, welcome, err := controlsocket.DialAttachment(ctx, dir, controlsocket.Hello{Client: clientName, WingID: wingID, Attach: &controlsocket.Attachment{Session: id, Exact: exact, NativeTerminal: opts.NativeTerminal, ReadOnly: opts.ReadOnly, Takeover: opts.Takeover, Rows: opts.Rows, Cols: opts.Cols}})
+		if err != nil {
+			return nil, err
+		}
+		wingID = welcome.WingID
+		return stream, nil
 	})
 }

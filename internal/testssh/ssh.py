@@ -3,8 +3,7 @@
 import json, os, shlex, signal, socket, subprocess, sys, threading
 args = sys.argv[1:]
 root = os.environ['WT_FAKE_SSH_ROOT']
-i = args.index('--')
-host = args[i+1]
+host = args[-1] if '-N' in args else args[-2]
 with open(os.path.join(root, host+'.json')) as f: metadata = json.load(f)
 if os.path.exists(os.path.join(root, host+'.down')):
     print('fixture host is offline', file=sys.stderr); sys.exit(255)
@@ -13,7 +12,18 @@ if os.path.exists(os.path.join(root, host+'.changed-key')):
 if os.path.exists(os.path.join(root, host+'.auth-failed')):
     print('Permission denied (publickey).', file=sys.stderr); sys.exit(255)
 if '-N' not in args:
-    command = shlex.split(args[i+2])
+    command = shlex.split(args[-1])
+    if os.environ.get('WT_FAKE_SSH_EXECUTE') and 'session' in command and '--remote-inventory' in command:
+        sys.exit(subprocess.run(['/bin/sh', '-c', args[-1]]).returncode)
+    if os.environ.get('WT_FAKE_SSH_EXECUTE') and 'attach' in command:
+        admin = socket.socket(socket.AF_UNIX)
+        admin.connect(os.path.join(root,'supervisor.sock'))
+        admin.sendall((json.dumps({'host':host,'pid':os.getpid(),'args':args,'socket':''})+'\n').encode())
+        env = os.environ.copy()
+        while command[0].startswith(('WINGTHING_DIR=', 'WINGTHING_PREVIEW_DIR=')):
+            key, value = command.pop(0).split('=', 1)
+            env[key] = value
+        os.execvpe(command[0], command, env)
     assert command[1:3] == ['mcp','inspect'], command
     with open(os.path.join(root, host+'.inspect'), 'w') as f: json.dump(args,f)
     if os.environ.get('WT_FAKE_SSH_EXECUTE'):

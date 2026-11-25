@@ -61,6 +61,16 @@ func (s *remoteAttachStream) Close() error { s.close(); return nil }
 type reconnectOpen func(context.Context, string, bool, egg.AttachOptions) (SessionStream, error)
 type reconnectPause func(context.Context, time.Duration) error
 
+// AttachReconnectingIO keeps the terminal attached while open replaces a lost
+// stream. Once a session is accepted, open receives its full ID on every retry.
+func AttachReconnectingIO(ctx context.Context, id string, input io.Reader, output io.Writer, opts egg.AttachOptions, open func(context.Context, string, bool, egg.AttachOptions) (SessionStream, error)) (bool, error) {
+	diagnostic, _ := ctx.Value(attachDiagnosticsKey{}).(io.Writer)
+	if diagnostic == nil {
+		diagnostic = os.Stderr
+	}
+	return attachReconnectingIO(ctx, id, input, output, diagnostic, opts, open, reconnectWait)
+}
+
 func reconnectWait(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

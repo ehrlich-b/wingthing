@@ -114,7 +114,7 @@ func (s *sshAttachment) Recv() (*pb.SessionMsg, error) {
 	}
 	diagnostic := s.diagnostic.buffer.String()
 	var exit *cmdutil.CommandExitError
-	if errors.As(result, &exit) && exit.Code == 255 {
+	if errors.As(result, &exit) && (exit.Code == 255 || exit.Code < 0) {
 		return nil, fmt.Errorf("SSH forward closed: %s", diagnostic)
 	}
 	return nil, fmt.Errorf("remote attachment: %w: %s", result, diagnostic)

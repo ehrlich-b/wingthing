@@ -32,6 +32,7 @@ func attachCmd() *cobra.Command {
 	var jsonFlag bool
 	var readOnlyFlag, takeoverFlag bool
 	var streamFlag bool
+	var profileFlag string
 
 	cmd := &cobra.Command{
 		Use:   "attach [session]",
@@ -56,6 +57,10 @@ func attachCmd() *cobra.Command {
 			remoteName, remoteSession, err := parseRemoteSession(sessionID)
 			if err != nil {
 				return err
+			}
+			pinnedProfile := cmd.Flags().Changed("remote-profile")
+			if pinnedProfile && remoteName == "" {
+				return errors.New("remote profile requires a qualified session")
 			}
 
 			dir, err := config.StateDir()
@@ -121,7 +126,12 @@ func attachCmd() *cobra.Command {
 				if controlsocket.ExpectedWingID(cmd.Context()) != "" {
 					return errors.New("verified attachment cannot change receiving wing")
 				}
-				remote, err := remotepkg.ConfiguredRemote(dir, remoteName)
+				var remote config.Remote
+				if pinnedProfile {
+					err = json.Unmarshal([]byte(profileFlag), &remote)
+				} else {
+					remote, err = remotepkg.ConfiguredRemote(dir, remoteName)
+				}
 				if err != nil {
 					return err
 				}
@@ -196,6 +206,8 @@ func attachCmd() *cobra.Command {
 
 	cmd.Flags().BoolVar(&streamFlag, "attachment-stream", false, "internal framed attachment")
 	_ = cmd.Flags().MarkHidden("attachment-stream")
+	cmd.Flags().StringVar(&profileFlag, "remote-profile", "", "internal saved route for this attachment")
+	_ = cmd.Flags().MarkHidden("remote-profile")
 	cmd.Flags().BoolVarP(&selectFlag, "select", "s", false, "choose a session interactively")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "print active sessions as JSON")
 	cmd.Flags().BoolVar(&readOnlyFlag, "read-only", false, "observe output without writing or resizing")

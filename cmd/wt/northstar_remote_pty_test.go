@@ -588,7 +588,7 @@ func TestNorthstarPTYRemoteAttach(t *testing.T) {
 			stops++
 		}
 	}
-	if attaches != 3 || framedAttaches != 1 || renames != 1 || stops != 1 {
+	if attaches != 3 || framedAttaches != 2 || renames != 1 || stops != 1 {
 		t.Fatalf("dispatch counts attach/framed/rename/stop=%d/%d/%d/%d; stale mutation or retry dispatched", attaches, framedAttaches, renames, stops)
 	}
 	canonical, err := filepath.EvalSymlinks(f.tmp)

@@ -252,13 +252,21 @@ func TestDashboardRemoteMutationValidatesSameCurrentProfile(t *testing.T) {
 func TestDashboardGenerationPinsEveryRemoteAction(t *testing.T) {
 	s := &state{machines: map[string]machine{"local": {}}}
 	inv := newInventory(nil)
-	profile := config.Remote{SSHTarget: "old", WTBinary: "/custom/wt", WingthingDir: "/state"}
+	profile := config.Remote{SSHTarget: "old", WTBinary: "/custom/wt", WingthingDir: "/state", WingID: "wing", ControlSocket: "/state/control.sock", ControlVersion: "v1"}
 	inv.reload(s, map[string]config.Remote{"work": profile}, nil)
 	target := s.sessionRow("work", session("same", "old", "/cwd", "working"))
 	for _, act := range []action{{row: target, attach: true}, {row: target, kind: rename, name: "rename"}, {row: target, kind: confirmStop}, {row: target, kind: newCWD, agent: "claude", cwd: "/cwd"}} {
 		args, err := actionArgs(act, s.remotes)
-		if err != nil || len(args) < 6 || !reflect.DeepEqual(args[:6], remotepkg.ProfileArgs(profile)) {
-			t.Fatalf("action lost pinned generation route: %v %v", args, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if act.attach {
+			var got config.Remote
+			if len(args) != 5 || args[0] != "attach" || args[1] != "--remote-profile" || json.Unmarshal([]byte(args[2]), &got) != nil || got != profile || args[3] != "--" || args[4] != "work:same" {
+				t.Fatalf("attach lost pinned generation route: %v", args)
+			}
+		} else if prefix := remotepkg.ProfileArgs(profile); len(args) < len(prefix) || !reflect.DeepEqual(args[:len(prefix)], prefix) {
+			t.Fatalf("action lost pinned generation route: %v", args)
 		}
 		replacement := profile
 		replacement.WingID = "other-identity"
