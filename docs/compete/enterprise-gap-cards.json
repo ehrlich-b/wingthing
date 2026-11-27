@@ -1,0 +1,367 @@
+[
+  {
+    "id": "wt-ent-oidc-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Connect a roost to a configurable OIDC issuer",
+    "why": "Teams need their own issuer and MFA policy for workspace sign-in. See [oidc](docs/compete/ENTERPRISE-MATRIX.md#oidc).",
+    "deliverable": "A generic OIDC sign-in option with discovery, signed-token validation, stable issuer and subject identity, and existing roost enrollment enforcement.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-oidc-1127.",
+      "Add TestRoostOIDCProviderDiscovery first. Run `go test -p 2 ./internal/relay -run '^TestRoostOIDCProviderDiscovery$' -count=1` on the pinned tree with the new test and capture the failure. Use a loopback issuer fixture that serves discovery and keys. Complete login for an enrolled identity and reject invalid issuer, audience or nonce and an unenrolled identity. Rerun the same test after implementation and require a pass.",
+      "Show that existing GitHub and Google configuration still loads and that credentials are absent from errors and logs."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#oidc",
+      "internal/relay/auth_web.go",
+      "cmd/wt/serve.go",
+      "https://coder.com/docs/admin/users/oidc-auth"
+    ]
+  },
+  {
+    "id": "wt-ent-saml-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 190,
+    "title": "Enable SAML single sign-on for a private roost",
+    "why": "Organizations with SAML-only IdPs need a supported sign-in path. See [saml](docs/compete/ENTERPRISE-MATRIX.md#saml).",
+    "deliverable": "An opt-in SAML service provider with metadata, signed assertion validation, replay protection and existing private roost enrollment.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-saml-1127.",
+      "Add TestRoostSAMLAssertionLifecycle first. Run `go test -p 2 ./internal/relay -run '^TestRoostSAMLAssertionLifecycle$' -count=1` on the pinned tree with the new test and capture the failure. Generate keys and fixture assertions locally. Accept one enrolled assertion and reject replay, expiry, wrong audience and an invalid signature. Rerun the same test after implementation and require a pass.",
+      "Document IdP metadata and certificate rotation. Verify existing OAuth routes and sessions with local fixtures."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#saml",
+      "internal/relay/server.go",
+      "internal/relay/auth_web.go",
+      "https://docs.gitlab.com/integration/saml/"
+    ]
+  },
+  {
+    "id": "wt-ent-rbac-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Separate roost administration from audit and execution",
+    "why": "Fixed organization roles cannot delegate audit access independently of administration and execution privileges. See [rbac](docs/compete/ENTERPRISE-MATRIX.md#rbac).",
+    "deliverable": "Organization-scoped permissions with a read-only auditor role, explicit workspace execution grants and compatible owner, admin and member defaults.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-rbac-1127.",
+      "Add TestOrganizationRoleResourceBoundaries first. Run `go test -p 2 ./internal/relay -run '^TestOrganizationRoleResourceBoundaries$' -count=1` on the pinned tree with the new test and capture the failure. Seed two organizations and dispatch fixture requests for a member, auditor and admin. Assert the auditor can read authorized audit metadata and cannot mutate a workspace or read another organization's events. Rerun the same test after implementation and require a pass.",
+      "Exercise one browser route and one authenticated MCP route for allowed and denied operations against the same role fixture."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#rbac",
+      "internal/relay/org.go",
+      "internal/relay/store.go",
+      "internal/config/wing.go",
+      "https://coder.com/docs/admin/users/groups-roles"
+    ]
+  },
+  {
+    "id": "wt-ent-directory-sync-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 190,
+    "title": "Reconcile organization membership from IdP claims",
+    "why": "Manual enrollment and removal leave platform operators with a separate membership list to maintain. See [directory sync](docs/compete/ENTERPRISE-MATRIX.md#directory-sync).",
+    "deliverable": "Optional OIDC claim mappings to Wingthing organizations and roles, with removal of previously IdP-managed membership on a verified claim change.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-directory-sync-1127.",
+      "Add TestDirectoryClaimMembershipReconciliation first. Run `go test -p 2 ./internal/relay -run '^TestDirectoryClaimMembershipReconciliation$' -count=1` on the pinned tree with the new test and capture the failure. Use successive verified claim fixtures for one user. Check assignment, mapping removal, preservation of unrelated manual membership and loss of access after the applicable session or channel lease. Rerun the same test after implementation and require a pass.",
+      "Document this card's dependency on configurable OIDC and the behavior for empty claims, mapping errors and local recovery access."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#directory-sync",
+      "internal/relay/auth_web.go",
+      "internal/relay/store.go",
+      "https://coder.com/docs/admin/users/idp-sync"
+    ]
+  },
+  {
+    "id": "wt-ent-audit-export-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Export scoped Wingthing audit events",
+    "why": "Audit collectors need stable event fields and scoped access across the relay and its wings. See [audit export](docs/compete/ENTERPRISE-MATRIX.md#audit-export).",
+    "deliverable": "A versioned, cursor-based JSON export for content-free relay and wing audit events with organization filtering and an explicit completeness indicator.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-audit-export-1127.",
+      "Add TestOrganizationAuditExportCursorAndRedaction first. Run `go test -p 2 ./internal/relay -run '^TestOrganizationAuditExportCursorAndRedaction$' -count=1` on the pinned tree with the new test and capture the failure. Seed relay and wing events for two organizations. Fetch and resume a page as an authorized actor. Assert stable IDs, scope isolation, redaction and an explicit incomplete result when a source is unavailable. Rerun the same test after implementation and require a pass.",
+      "Document the event schema, permissions and a collector example. Preserve the separate general MCP audit durability contract."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#audit-export",
+      "internal/relay/store.go",
+      "internal/localmcp/mcp_local.go",
+      "docs/remote-mutation-audit.md",
+      "https://coder.com/docs/admin/security/audit-logs/#capture-and-export-audit-logs"
+    ]
+  },
+  {
+    "id": "wt-ent-command-policy-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Enforce administrator command approval rules",
+    "why": "A local Claude Bash approval cannot enforce a common command policy across the supported providers. See [command policy](docs/compete/ENTERPRISE-MATRIX.md#command-policy).",
+    "deliverable": "An operator-owned allow, ask and deny policy at the provider command approval boundary, with decision receipts and a refusal when an adapter cannot enforce required rules.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-command-policy-1127.",
+      "Add TestManagedCommandDecisionPolicy first. Run `go test -p 2 ./internal/permissions -run '^TestManagedCommandDecisionPolicy$' -count=1` on the pinned tree with the new test and capture the failure. Feed fake structured Claude and Codex requests. Verify deny precedence, an ask awaiting the exact request decision, and refusal for an unsupported adapter. Rerun the same test after implementation and require a pass.",
+      "Exercise shared-roost admission with a fake provider and confirm the policy applies before the command is dispatched."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#command-policy",
+      "internal/egg/permission.go",
+      "internal/permissions/permissions_test.go",
+      "https://code.claude.com/docs/en/permissions"
+    ]
+  },
+  {
+    "id": "wt-ent-egress-policy-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Enforce an administrator egress ceiling on shared wings",
+    "why": "Operators need a destination ceiling they can require consistently for enrolled workspaces. See [egress policy](docs/compete/ENTERPRISE-MATRIX.md#egress-policy).",
+    "deliverable": "An administrator-owned egress ceiling that intersects resolved destinations and rejects launch when the selected runtime cannot demonstrate enforcement.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-egress-policy-1127.",
+      "Add TestManagedEgressCeilingAcrossExecutionModes first. Run `go test -p 2 ./internal/launchplan -run '^TestManagedEgressCeilingAcrossExecutionModes$' -count=1` on the pinned tree with the new test and capture the failure. Use pure launch-plan fixtures. Reject wildcard or observe widening past the ceiling, and refuse an outer-boundary launch without a configured enforcement contract. Rerun the same test after implementation and require a pass.",
+      "Document direct runtime support and required outer-boundary verification. Keep native network enforcement validation for a suitable isolated host."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#egress-policy",
+      "docs/security.md",
+      "internal/launchplan/plan_test.go",
+      "https://code.claude.com/docs/en/sandboxing"
+    ]
+  },
+  {
+    "id": "wt-ent-secrets-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Resolve scoped secret references at agent launch",
+    "why": "Environment selection relies on inherited credentials and offers no workspace-level delivery or rotation workflow. See [secrets](docs/compete/ENTERPRISE-MATRIX.md#secrets).",
+    "deliverable": "A provider-neutral secret reference resolver with per-workspace authorization, just-in-time injection and value redaction in launch diagnostics and audit.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-secrets-1127.",
+      "Add TestWorkspaceSecretReferenceAtLaunch first. Run `go test -p 2 ./internal/egg -run '^TestWorkspaceSecretReferenceAtLaunch$' -count=1` on the pinned tree with the new test and capture the failure. Inject a fake resolver. Check that the authorized fixture receives the short-lived value, an unrelated workspace cannot resolve it, and neither explain output nor errors contain it. Rerun the same test after implementation and require a pass.",
+      "Capture rotation at next launch and a resolver-failure case in a local fixture without external secret services."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#secrets",
+      "internal/egg/config.go",
+      "internal/egg/config_test.go",
+      "https://coder.com/docs/user-guides/user-secrets"
+    ]
+  },
+  {
+    "id": "wt-ent-managed-config-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Deploy administrator-owned Wingthing configuration",
+    "why": "Host-local settings need a consistent precedence contract when adopted across a fleet. See [managed config](docs/compete/ENTERPRISE-MATRIX.md#managed-config).",
+    "deliverable": "A site-owned configuration layer with schema validation, explicit precedence, locked settings and effective-policy provenance.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-managed-config-1127.",
+      "Add TestManagedConfigurationPrecedence first. Run `go test -p 2 ./internal/config -run '^TestManagedConfigurationPrecedence$' -count=1` on the pinned tree with the new test and capture the failure. Use temporary managed, user and project files. Check that locked settings retain the managed values, allowed user preferences survive and invalid managed settings fail closed. Rerun the same test after implementation and require a pass.",
+      "Show how an operator distributes the file and observes its effective version after reload on a wing."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#managed-config",
+      "internal/config/wing.go",
+      "internal/egg/config.go",
+      "https://code.claude.com/docs/en/managed-settings"
+    ]
+  },
+  {
+    "id": "wt-ent-windows-runtime-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Support a native Windows wing and terminal session",
+    "why": "Windows fleets need PowerShell installation targets and a native local session path. See [windows runtime](docs/compete/ENTERPRISE-MATRIX.md#windows-runtime).",
+    "deliverable": "A Windows amd64 CLI and local wing with a native PTY backend, documented security and feature boundaries, and a native smoke test.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-windows-runtime-1127.",
+      "Add TestWindowsCLICompile first. Run `go test -p 2 ./cmd/wt -run '^TestWindowsCLICompile$' -count=1` on the pinned tree with the new test and capture the failure. Add a forge-runnable cross-build contract for the Windows amd64 CLI and require a real executable artifact. The baseline fails in Unix-specific dependencies. Rerun the same test after implementation and require a pass.",
+      "On an unprivileged Windows CI runner, exercise PowerShell launch, detach, attach and stop with a local fixture. Document unsupported enforcement modes."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#windows-runtime",
+      "internal/config/remotes.go",
+      "Makefile",
+      "https://herdr.dev/tui/docs/windows-beta/"
+    ]
+  },
+  {
+    "id": "wt-ent-windows-packaging-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 175,
+    "title": "Package Wingthing for managed Windows installation",
+    "why": "Windows endpoint management needs predictable unattended install and upgrade after the native CLI is available. See [windows packaging](docs/compete/ENTERPRISE-MATRIX.md#windows-packaging).",
+    "deliverable": "A versioned MSI or WinGet package with checksums, silent installation, upgrades and uninstall, using the native Windows release artifact.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-windows-packaging-1127.",
+      "Add TestWindowsPackageReleaseContract first. Run `go test -p 2 ./cmd/check-downloads -run '^TestWindowsPackageReleaseContract$' -count=1` on the pinned tree with the new test and capture the failure. Use synthetic Windows artifacts to check package identity, version, architecture and checksum. Require the release validator to reject missing or mismatched package metadata. Rerun the same test after implementation and require a pass.",
+      "After the Windows runtime card, prove silent install, upgrade and uninstall with fixture versions on a disposable Windows runner."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#windows-packaging",
+      ".github/workflows/release.yml",
+      "cmd/check-downloads/main.go",
+      "https://coder.com/docs/install/cli"
+    ]
+  },
+  {
+    "id": "wt-ent-linux-packaging-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 180,
+    "title": "Publish managed DEB and RPM releases",
+    "why": "Distro packaging gives fleet managers a repeatable upgrade and removal path. See [linux packaging](docs/compete/ENTERPRISE-MATRIX.md#linux-packaging).",
+    "deliverable": "DEB and RPM release artifacts for supported Linux architectures with version-bound checksums and documented upgrade behavior.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-linux-packaging-1127.",
+      "Add TestLinuxPackageReleaseContract first. Run `go test -p 2 ./cmd/check-downloads -run '^TestLinuxPackageReleaseContract$' -count=1` on the pinned tree with the new test and capture the failure. Validate a local fixture manifest and package metadata for DEB and RPM, requiring both supported architectures and rejecting a mismatched version or digest. Rerun the same test after implementation and require a pass.",
+      "On suitable disposable distro runners, verify install, upgrade and removal preserve user state. Keep the forge validation unprivileged."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#linux-packaging",
+      ".github/workflows/release.yml",
+      "scripts/install.sh",
+      "cmd/check-downloads/main.go",
+      "https://coder.com/docs/install/server/rpm"
+    ]
+  },
+  {
+    "id": "wt-ent-air-gapped-install-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 190,
+    "title": "Install and upgrade Wingthing from an offline bundle",
+    "why": "Restricted networks need to stage releases and dependencies before machines are disconnected. See [air gapped install](docs/compete/ENTERPRISE-MATRIX.md#air-gapped-install).",
+    "deliverable": "A stable offline bundle with a version-pinned manifest, a checksum-verified install and upgrade path, and documentation for internal services and provider dependencies.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-air-gapped-install-1127.",
+      "Add TestStableOfflineBundleInstallAndUpgrade first. Run `go test -p 2 ./internal/updater -run '^TestStableOfflineBundleInstallAndUpgrade$' -count=1` on the pinned tree with the new test and capture the failure. Use synthetic artifacts and a network client that records and refuses requests. Verify install and upgrade preserve local state, refuse a bad digest, and perform zero requests. Rerun the same test after implementation and require a pass.",
+      "Document acquisition on a connected machine, transfer to the target and operation with a local provider or approved internal endpoint."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#air-gapped-install",
+      "scripts/install.sh",
+      "cmd/wt/update.go",
+      "internal/updater/mirror_test.go",
+      "https://coder.com/docs/install/prepare/airgap/"
+    ]
+  },
+  {
+    "id": "wt-ent-telemetry-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 180,
+    "title": "Expose the effective telemetry policy for agent launches",
+    "why": "Operators need to tell optional reporting traffic apart from required provider or relay traffic. See [telemetry](docs/compete/ENTERPRISE-MATRIX.md#telemetry).",
+    "deliverable": "An operator telemetry policy and inventory for Wingthing-managed launches, with provider-specific disable controls and explicit unsupported states.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-telemetry-1127.",
+      "Add TestProviderTelemetryPolicy first. Run `go test -p 2 ./internal/egg -run '^TestProviderTelemetryPolicy$' -count=1` on the pinned tree with the new test and capture the failure. Feed fake Claude and unsupported-provider launch fixtures. Check the emitted disable controls, verify required endpoints remain available and return an unsupported status if enforcement is unavailable. Rerun the same test after implementation and require a pass.",
+      "Document optional reporting, update and relay traffic separately and show effective settings with redacted diagnostics."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#telemetry",
+      "internal/egg/agents.go",
+      "cmd/wt/preview_provider.go",
+      "https://coder.com/docs/admin/setup/telemetry"
+    ]
+  },
+  {
+    "id": "wt-ent-cli-json-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 170,
+    "title": "Add stable JSON output for wing and roost status",
+    "why": "Provisioning and health checks otherwise scrape text for machine status. See [cli json](docs/compete/ENTERPRISE-MATRIX.md#cli-json).",
+    "deliverable": "Versioned JSON status for wings and roosts with documented offline states, exit codes and output boundaries.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-cli-json-1127.",
+      "Add TestDaemonStatusJSONContract first. Run `go test -p 2 ./cmd/wt -run '^TestDaemonStatusJSONContract$' -count=1` on the pinned tree with the new test and capture the failure. Use isolated daemon state fixtures and parse stdout for both commands. Require a single schema-valid document for stopped and running cases and preserve the existing human output. Rerun the same test after implementation and require a pass.",
+      "Provide a small schema or equivalent fixture and document exit codes, stdout and stderr for automation."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#cli-json",
+      "cmd/wt/wing.go",
+      "cmd/wt/roost.go",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-ent-mcp-parity-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 185,
+    "title": "Make CLI and MCP workspace automation contracts consistent",
+    "why": "Automation needs to predict the supported operations and errors before choosing a transport. See [mcp parity](docs/compete/ENTERPRISE-MATRIX.md#mcp-parity).",
+    "deliverable": "A discoverable workspace operation manifest and shared schema for CLI, local MCP and authenticated roost MCP, with explicit capabilities and authorization boundaries.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-mcp-parity-1127.",
+      "Add TestWorkspaceAutomationOperationParity first. Run `go test -p 2 ./internal/localmcp -run '^TestWorkspaceAutomationOperationParity$' -count=1` on the pinned tree with the new test and capture the failure. Replay the same inventory and exact-session action on fake local and roost adapters. Require discovery of the same workspace operation manifest, matching result schemas and normalized errors, with explicit unsupported or unauthorized responses for a qualified launch outside personal scope. Rerun the same test after implementation and require a pass.",
+      "Add signed-in, delegated and read-only fixtures for the shared manifest and verify that transport parity does not broaden grants."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#mcp-parity",
+      "docs/session-inventory.md",
+      "internal/localmcp/mcp_local_test.go",
+      "https://modelcontextprotocol.io/specification/2025-11-25/server/tools"
+    ]
+  },
+  {
+    "id": "wt-ent-managed-mcp-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 185,
+    "title": "Restrict provider MCP servers to an approved catalog",
+    "why": "Inbound Wingthing grants cannot control the external MCP servers a provider session contacts. See [managed mcp](docs/compete/ENTERPRISE-MATRIX.md#managed-mcp).",
+    "deliverable": "A managed provider-side MCP catalog with per-profile allow and deny rules and a launch refusal if a provider cannot enforce the policy.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-managed-mcp-1127.",
+      "Add TestProviderManagedMCPServerCatalog first. Run `go test -p 2 ./internal/egg -run '^TestProviderManagedMCPServerCatalog$' -count=1` on the pinned tree with the new test and capture the failure. Use fake provider settings for one allowed stdio server and an unapproved HTTP server. Verify the approved entry is retained, project settings cannot widen the catalog and an unsupported adapter fails closed. Rerun the same test after implementation and require a pass.",
+      "Document matching rules, the supported provider adapters and the difference between provider MCP policy and inbound Wingthing tool grants."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#managed-mcp",
+      "internal/egg/harness_claude.go",
+      "internal/config/mcp.go",
+      "https://code.claude.com/docs/en/managed-mcp"
+    ]
+  },
+  {
+    "id": "wt-ent-workspace-sharing-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 170,
+    "title": "Grant revocable access to an individual workspace",
+    "why": "Host or project membership cannot express a scoped handoff between workspace owners and responders. See [workspace sharing](docs/compete/ENTERPRISE-MATRIX.md#workspace-sharing).",
+    "deliverable": "Workspace-level user and group grants with separate view and control roles, revocation and audit.",
+    "acceptance": [
+      "Setup on forge: Clone /work/git/wingthing.git into repo, check out 33607c1fa883fb98d37cf54dce28e8be2e17db76 and git switch -c codex/wt-ent-workspace-sharing-1127.",
+      "Add TestScopedWorkspaceSharingRevocation first. Run `go test -p 2 ./internal/relay -run '^TestScopedWorkspaceSharingRevocation$' -count=1` on the pinned tree with the new test and capture the failure. Use three principals and two owned workspaces. Verify a viewer cannot write, a controller can act only on the granted workspace and revocation removes access from an existing channel within its documented bound. Rerun the same test after implementation and require a pass.",
+      "Exercise the browser and MCP authorization paths with the same fixtures and verify the receiving principal does not gain the owner's provider or home credentials."
+    ],
+    "inputs": [
+      "docs/compete/ENTERPRISE-MATRIX.md#workspace-sharing",
+      "internal/relay/org.go",
+      "internal/config/wing.go",
+      "docs/security.md",
+      "https://coder.com/docs/user-guides/shared-workspaces"
+    ]
+  }
+]
