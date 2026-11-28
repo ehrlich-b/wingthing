@@ -1,0 +1,9 @@
+**
+!web/
+!web/package.json
+!web/package-lock.json
+!test/
+!test/web/
+!test/web/orgmode.mjs
+!test/web/legacy-org.mjs
+!test/web/direct-only.mjs

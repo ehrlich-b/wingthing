@@ -1,42 +1,33 @@
 # Browser E2E tier — shared-roost org mode
 
-`make test-web` runs a full browser-to-egg canary in Docker: a roost in
-RoostMode (dummy OAuth client) with an org wing.yaml mirroring a real
-shared deployment — admins, per-role path ACLs, audit — and a Playwright
-container driving three enrolled users plus one non-enrolled negative control
-through the flows nothing else tests
-above the protocol level:
+`make e2e-web` runs the Paper shared-roost canary, legacy no-allowlist
+compatibility canary, and hosted direct-only policy canary in Docker. Run
+`WT_WEB_E2E_SUITE=org make e2e-web` for just the Paper org-mode journey. Set
+`WT_WEB_E2E_OUT` to an absolute directory to retain results and screenshots
+outside the checkout.
 
-- dashboard + shared wing visibility for admin and members, desktop and mobile
-- palette terminal launch into a role path (the static `canary-agent` echo
-  binary installed as `claude` — the sealed shared-host runtime refuses
-  scripts, so the stand-in must be a self-contained native executable)
-- the E2E identity lock (fail-closed key derivation, TOFU pinning)
-- terminal input/output round trip and resize-over-tunnel
-- detach + reattach with scrollback replay
-- per-path ACL denial for non-members (filtered dir.list)
-- account page (org section correctly hidden in roost mode), /api/orgs
-- exact-email roost enrollment rejects a pre-existing outsider cookie and hides
-  the wing inventory
-- a separate no-allowlist roost proves the historical org-mode deployment
-  contract: the same authenticated outsider remains admitted and can see the
-  embedded shared wing when `WT_ROOST_ALLOWED_EMAILS` is absent
-- end-session removes the durable terminal through the authenticated tunnel
-- a second hosted-policy server proves direct-only free readiness UI and blocked
-  deep links, while explicit Pro and temporary-migration accounts retain relay
+The Paper canary seeds a wing admin, two members with different role paths,
+and an authenticated outsider. It opens the real Home, Machines, project
+picker, and Session views and checks:
 
-Auth uses sessions seeded straight into roost.db (`seed.sql`) — no OAuth
-secrets, no external services. The roost is served over plain HTTP, which is
-NOT a secure browser context, deliberately: the suite regresses insecure-origin
-support, so no secure-context-only web API may be load-bearing in the app.
+- shared machine visibility on desktop and mobile
+- allowed launches, forbidden exact project paths, and cross-member session privacy
+- sealed filesystem policy and isolated provider preferences
+- encrypted terminal takeover, input, hand back, scrollback, and reconnect
+- wing-verified Stop and absence of that exact session in a fresh browser
+- account and organization visibility, enrollment denial, and MCP consent
 
-Member sessions require a per-path egg.yaml (folder-ACL design); `entry.sh`
-installs the trusted-container policy (`base: none`) into each role dir, the
-same shape production ansible installs per role path.
+The fixtures use throwaway sessions seeded directly into roost.db and a
+self-contained `canary-agent` executable installed as `claude`. Role folders
+have their own `egg.yaml`. The containers share an internal Docker network,
+and the browser connects to the roost over plain HTTP to exercise an insecure
+origin.
 
-Artifacts land in `out/`: `results.json`, `legacy-org-results.json`, and
-`direct-results.json` (hard assertions), screenshots, and server logs. Exit code
-is non-zero if any step fails.
+The browser image installs Playwright from `web/package-lock.json` using
+`npm ci`. When `PLAYWRIGHT_BROWSERS_PATH` is set, the runner mounts that
+Chromium cache read-only. Otherwise the image installs the matching headless
+Chromium. Results, screenshots, and roost logs land in `test/web/out/` by
+default. Any failed assertion exits nonzero.
 
 `deployed-org.mjs` is the corresponding live-roost canary. It takes four
 short-lived session tokens from the environment and verifies the public TLS

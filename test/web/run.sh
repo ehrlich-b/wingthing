@@ -11,85 +11,112 @@ if [ ! -x ./wt ] || [ ! -x ./claude ]; then
   exit 2
 fi
 
-mkdir -p out
-rm -rf out/exports
-mkdir -p out/exports
-rm -f out/*.png out/results.json out/legacy-org-results.json out/direct-results.json out/roost.log out/legacy-roost.log out/direct.log 2>/dev/null || true
+suite=${WT_WEB_E2E_SUITE:-all}
+case "$suite" in
+  all|org) ;;
+  *) echo "unknown browser suite: $suite" >&2; exit 2 ;;
+esac
 
-docker rm -f wt-web-roost wt-web-roost-legacy wt-web-hosted wt-web-e2e >/dev/null 2>&1 || true
-docker network rm wt-web-net >/dev/null 2>&1 || true
+out=${WT_WEB_E2E_OUT:-out}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+# Fresh export directory for each run; prior evidence stays available.
+exports=$(mktemp -d "$out/exports.XXXXXX")
+network=wt-web-net-$$
+roost=wt-web-roost-$$
+legacy=wt-web-roost-legacy-$$
+hosted=wt-web-hosted-$$
+cleanup() {
+  docker rm -f "$roost" "$legacy" "$hosted" >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 echo "== building roost image =="
-docker build -q -f Dockerfile.roost -t wt-web-roost .
+roost_image=$(docker build -q -f Dockerfile.roost .)
 echo "== building e2e image =="
-docker build -q -f Dockerfile.e2e -t wt-web-e2e .
+install_browser=1
+if [ -n "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+  test -d "$PLAYWRIGHT_BROWSERS_PATH"
+  install_browser=0
+fi
+browser_image=$(docker build -q --build-arg INSTALL_BROWSER="$install_browser" -f Dockerfile.e2e ../..)
+docker network create --internal "$network"
 
-docker network create wt-web-net
-# --privileged: shared-roost browser terminals run inside the sealed Linux
-# jail, which needs user-namespace creation inside the container. Without it
-# eggs fail closed with "system blocked sandbox namespace creation".
-docker run -d --name wt-web-roost --network wt-web-net --network-alias roost \
+run_browser() {
+  base=$1
+  shift
+  if [ "$install_browser" = 0 ]; then
+    set -- --mount "type=bind,src=$PLAYWRIGHT_BROWSERS_PATH,dst=/ms-playwright,readonly" "$browser_image" "$@"
+  else
+    set -- "$browser_image" "$@"
+  fi
+  docker run --rm --network "$network" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e ROOST_URL="$base" -e OUT_DIR=/out -v "$out:/out" "$@"
+}
+
+# The fixture's nested Linux jail requires namespace creation inside Docker.
+docker run -d --name "$roost" --network "$network" --network-alias roost \
   --privileged \
-  -v "$(pwd)/out/exports:/opt/wingthing/exports" \
+  -v "$exports:/opt/wingthing/exports" \
   -e WT_BASE_URL=http://roost:8080 \
   -e GOOGLE_CLIENT_ID=canary-dummy-client \
   -e GOOGLE_CLIENT_SECRET=canary-dummy-secret \
   -e WT_ROOST_ALLOWED_EMAILS=alice@example.com,bob@example.com,carol@example.com \
   -e WT_JWT_SECRET=canary-jwt-secret-not-production \
-  wt-web-roost
+  "$roost_image"
 
 echo "== waiting for roost seed =="
 seeded=0
 i=0
 while [ $i -lt 120 ]; do
-  if docker exec wt-web-roost test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
-  if ! docker ps -q --filter name=wt-web-roost | grep -q .; then break; fi
+  if docker exec "$roost" test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
+  if ! docker ps -q --filter "name=^/$roost$" | grep -q .; then break; fi
   sleep 2
   i=$((i+1))
 done
 if [ "$seeded" != "1" ]; then
   echo "ROOST_NEVER_SEEDED" >&2
-  docker logs wt-web-roost > out/roost.log 2>&1 || true
-  docker rm -f wt-web-roost >/dev/null 2>&1 || true
-  docker network rm wt-web-net >/dev/null 2>&1 || true
+  docker logs "$roost" > "$out/roost.log" 2>&1 || true
+  docker rm -f "$roost" >/dev/null 2>&1 || true
   exit 1
 fi
 echo "== roost seeded, running e2e =="
 
 set +e
-docker run --rm --name wt-web-e2e --network wt-web-net \
-  -e ROOST_URL=http://roost:8080 -e OUT_DIR=/out \
-  -v "$(pwd)/out:/out" \
-  wt-web-e2e
+run_browser http://roost:8080
 E2E_RC=$?
 set -e
 
-docker logs wt-web-roost > out/roost.log 2>&1 || true
-docker rm -f wt-web-roost >/dev/null 2>&1 || true
+docker logs "$roost" > "$out/roost.log" 2>&1 || true
+docker rm -f "$roost" >/dev/null 2>&1 || true
+
+if [ "$suite" = org ]; then
+  echo "web e2e exit code: org=$E2E_RC (artifacts in $out)"
+  exit "$E2E_RC"
+fi
 
 echo "== starting legacy org-mode compatibility canary =="
-docker run -d --name wt-web-roost-legacy --network wt-web-net --network-alias roost \
+docker run -d --name "$legacy" --network "$network" --network-alias roost \
   --privileged \
   -e WT_BASE_URL=http://roost:8080 \
   -e GOOGLE_CLIENT_ID=canary-dummy-client \
   -e GOOGLE_CLIENT_SECRET=canary-dummy-secret \
   -e WT_JWT_SECRET=canary-jwt-secret-not-production \
-  wt-web-roost
+  "$roost_image"
 
 seeded=0
 i=0
 while [ $i -lt 120 ]; do
-  if docker exec wt-web-roost-legacy test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
-  if ! docker ps -q --filter name=wt-web-roost-legacy | grep -q .; then break; fi
+  if docker exec "$legacy" test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
+  if ! docker ps -q --filter "name=^/$legacy$" | grep -q .; then break; fi
   sleep 2
   i=$((i+1))
 done
 if [ "$seeded" = "1" ]; then
   set +e
-  docker run --rm --name wt-web-e2e --network wt-web-net \
-    -e ROOST_URL=http://roost:8080 -e OUT_DIR=/out \
-    -v "$(pwd)/out:/out" \
-    wt-web-e2e node /e2e/legacy-org.mjs
+  run_browser http://roost:8080 node /e2e/legacy-org.mjs
   LEGACY_ORG_RC=$?
   set -e
 else
@@ -97,33 +124,30 @@ else
   LEGACY_ORG_RC=1
 fi
 
-docker logs wt-web-roost-legacy > out/legacy-roost.log 2>&1 || true
-docker rm -f wt-web-roost-legacy >/dev/null 2>&1 || true
+docker logs "$legacy" > "$out/legacy-roost.log" 2>&1 || true
+docker rm -f "$legacy" >/dev/null 2>&1 || true
 
 echo "== starting hosted direct-only policy canary =="
-docker run -d --name wt-web-hosted --network wt-web-net --network-alias hosted \
+docker run -d --name "$hosted" --network "$network" --network-alias hosted \
   -e WT_BASE_URL=http://hosted:8080 \
   -e GOOGLE_CLIENT_ID=canary-dummy-client \
   -e GOOGLE_CLIENT_SECRET=canary-dummy-secret \
   -e WT_JWT_SECRET=canary-jwt-secret-not-production \
   -e WT_RELAY_POLICY=direct-free \
   -e WT_RELAY_MIGRATION_BEFORE=2026-08-26T00:00:00Z \
-  wt-web-roost /opt/canary/entry-direct.sh
+  "$roost_image" /opt/canary/entry-direct.sh
 
 seeded=0
 i=0
 while [ $i -lt 120 ]; do
-  if docker exec wt-web-hosted test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
-  if ! docker ps -q --filter name=wt-web-hosted | grep -q .; then break; fi
+  if docker exec "$hosted" test -f /tmp/seeded 2>/dev/null; then seeded=1; break; fi
+  if ! docker ps -q --filter "name=^/$hosted$" | grep -q .; then break; fi
   sleep 2
   i=$((i+1))
 done
 if [ "$seeded" = "1" ]; then
   set +e
-  docker run --rm --name wt-web-e2e --network wt-web-net \
-    -e ROOST_URL=http://hosted:8080 -e OUT_DIR=/out \
-    -v "$(pwd)/out:/out" \
-    wt-web-e2e node /e2e/direct-only.mjs
+  run_browser http://hosted:8080 node /e2e/direct-only.mjs
   DIRECT_RC=$?
   set -e
 else
@@ -131,8 +155,7 @@ else
   DIRECT_RC=1
 fi
 
-docker logs wt-web-hosted > out/direct.log 2>&1 || true
-docker rm -f wt-web-hosted >/dev/null 2>&1 || true
-docker network rm wt-web-net >/dev/null 2>&1 || true
-echo "web e2e exit codes: org=$E2E_RC legacy-org=$LEGACY_ORG_RC direct=$DIRECT_RC (artifacts in test/web/out/)"
+docker logs "$hosted" > "$out/direct.log" 2>&1 || true
+docker rm -f "$hosted" >/dev/null 2>&1 || true
+echo "web e2e exit codes: org=$E2E_RC legacy-org=$LEGACY_ORG_RC direct=$DIRECT_RC (artifacts in $out)"
 if [ "$E2E_RC" -ne 0 ] || [ "$LEGACY_ORG_RC" -ne 0 ] || [ "$DIRECT_RC" -ne 0 ]; then exit 1; fi

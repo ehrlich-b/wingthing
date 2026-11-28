@@ -46,11 +46,11 @@ try {
     `status=${wingsResponse.status()} wings=${Array.isArray(wingsBody) ? wingsBody.length : 'invalid'}`);
 
   try {
-    await page.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#wing-status .wing-box', { timeout: 30000 });
-    record('legacy org: dashboard renders the shared wing', true);
+    await page.goto(BASE + '/app/#machines', { waitUntil: 'domcontentloaded' });
+    await page.locator('#paper .pp-machine .pp-sq-connected').waitFor({ timeout: 30000 });
+    record('legacy org: Paper Machines renders the connected shared wing', true);
   } catch (error) {
-    record('legacy org: dashboard renders the shared wing', false, String(error).slice(0, 200));
+    record('legacy org: Paper Machines renders the connected shared wing', false, String(error).slice(0, 200));
   }
   await page.screenshot({ path: `${OUT}/legacy-org-dashboard.png`, fullPage: false });
   await context.close();

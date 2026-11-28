@@ -131,49 +131,37 @@ try {
     }
   });
   await page.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#direct-agent-setup', { state: 'visible', timeout: 15000 });
+  const paper = page.locator('#paper');
+  const readiness = paper.locator('.home-access');
+  await readiness.waitFor({ timeout: 15000 });
 
   const meResp = await direct.request.get(BASE + '/api/app/me');
   const me = await meResp.json();
   record('direct free: API denies hosted relay with explicit reason',
     meResp.ok() && me.relay_allowed === false && me.relay_reason === 'direct-only-free' && me.default_transport === 'direct' && me.self_service_plans === false,
     JSON.stringify(me));
-  record('direct free: readiness page replaces terminal controls',
-    await page.locator('#direct-agent-setup').isVisible() && !(await page.locator('#new-session-btn').isVisible()) && !(await page.locator('#canvas-toggle-btn').isVisible()));
-  record('direct free: empty state does not advertise a forbidden browser launch',
-    (await page.locator('#empty-no-sessions-title').innerText()).includes('ready for direct agent control') &&
-      (await page.locator('#empty-no-sessions-hint').innerText()).includes('MCP connector') &&
-      !(await page.locator('#empty-no-sessions').innerText()).includes('press . to start'));
-  const setupText = await page.locator('#direct-agent-setup').innerText();
-  record('direct free: setup gives both native connector commands without fallback claim',
-    setupText.includes('wt mcp connect --client codex') && setupText.includes('wt mcp connect --client claude') && !setupText.includes('relay fallback'));
+  const setupText = await readiness.innerText();
+  record('direct free: readiness gives native connector commands and explains relay access',
+    setupText.includes('wt mcp connect --client codex') && setupText.includes('wt mcp connect --client claude') &&
+    setupText.includes('Browser control requires relay access') && !setupText.includes('relay fallback'));
 
-  await page.goto(BASE + '/app/#canvas', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(500);
-  record('direct free: canvas deep link fails closed to home',
-    await page.locator('#home-section').isVisible() &&
-      !(await page.locator('#canvas-section').isVisible()) &&
-      !page.url().includes('#canvas'));
-
-  await page.goto(BASE + '/app/#w/cached-direct-wing', { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(500);
-  record('direct free: wing deep link fails closed and removes forbidden route',
-    await page.locator('#home-section').isVisible() &&
-      !(await page.locator('#wing-detail-section').isVisible()) &&
-      !page.url().includes('#w/'));
-
-  await page.locator('.wing-box[data-wing-id="cached-direct-wing"]').click();
-  record('direct free: cached wing cards cannot expose browser terminal controls',
-    await page.locator('#home-section').isVisible() &&
-      !(await page.locator('#wing-detail-section').isVisible()) &&
-      !(await page.locator('#new-session-btn').isVisible()) &&
-      !(await page.locator('#canvas-toggle-btn').isVisible()) &&
-      !page.url().includes('#w/'));
-
+  for (const [label, route] of [
+    ['canvas', '#canvas'],
+    ['cached machine', '#machine/cached-direct-wing'],
+    ['cached session', '#session/cached-direct-wing/cached-session'],
+    ['new session', '#new'],
+  ]) {
+    await page.goto(BASE + '/app/' + route, { waitUntil: 'domcontentloaded' });
+    await paper.getByRole('heading', { name: /^(Home|Get started)$/ }).waitFor();
+    record(`direct free: ${label} route cannot expose browser control`,
+      !(await paper.locator('[data-engine="canvas"], [data-engine="machine"], [data-engine="terminal"], [data-choose-project]').count()));
+  }
+  await page.getByRole('link', { name: 'Get started', exact: true }).filter({ visible: true }).click();
+  await readiness.waitFor();
   await page.keyboard.press('Control+K');
   record('direct free: keyboard launcher remains unavailable',
-    !(await page.locator('#command-palette').isVisible()) &&
-      !(await page.locator('#new-session-btn').isVisible()));
+    !(await page.locator('#command-palette').isVisible()));
+  await page.screenshot({ path: `${OUT}/direct-free-readiness.png`, fullPage: false });
 
   await page.goto(BASE + '/app/#account', { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#account-plan-note', { state: 'visible', timeout: 15000 });
@@ -204,7 +192,6 @@ try {
   record('direct free: browser sends no hosted terminal or general-control frames',
     forbiddenFrames.length === 0,
     forbiddenFrames.join('\n').slice(0, 500));
-  await page.screenshot({ path: `${OUT}/direct-free-readiness.png`, fullPage: false });
   await direct.close();
 
   for (const [name, expectedReason] of [['migration', 'temporary-migration'], ['pro', 'pro']]) {
@@ -216,6 +203,8 @@ try {
       JSON.stringify(body));
     await context.close();
   }
+} catch (error) {
+  record('direct-only journey completed', false, String(error));
 } finally {
   fs.mkdirSync(OUT, { recursive: true });
   const failed = results.steps.filter((step) => !step.ok).length;
@@ -235,5 +224,5 @@ try {
     console.warn(`[WARN] could not save direct-only results artifact: ${error}`);
   }
   await browser.close();
-  process.exit(failed || results.consoleErrors.length || results.pageErrors.length || results.failedRequests.length ? 1 : 0);
+  if (failed || results.consoleErrors.length || results.pageErrors.length || results.failedRequests.length) process.exitCode = 1;
 }
