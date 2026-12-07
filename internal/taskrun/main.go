@@ -62,25 +62,6 @@ func taskEggConfig(t *store.Task, cwd string) (*egg.EggConfig, error) {
 	return eggCfg, nil
 }
 
-func newAgent(name string) agent.Agent {
-	switch name {
-	case "ollama":
-		return agent.NewOllama("", 0)
-	case "gemini":
-		return agent.NewGemini("", 0)
-	case "hermes":
-		return agent.NewHermes(0)
-	case "codex":
-		return agent.NewCodex(0)
-	case "cursor":
-		return agent.NewCursor(0)
-	case "opencode":
-		return agent.NewOpenCode(0)
-	default:
-		return agent.NewClaude(0)
-	}
-}
-
 func RunTask(ctx context.Context, cfg *config.Config, s *store.Store, t *store.Task) error {
 	return RunTaskTo(ctx, cfg, s, t, os.Stdout)
 }
@@ -132,14 +113,22 @@ func RunTaskToWithOptions(ctx context.Context, cfg *config.Config, s *store.Stor
 	// Pre-create all agents so the builder can look up any agent's context window
 	agents := make(map[string]agent.Agent)
 	for _, definition := range agent.Definitions() {
-		agents[definition.Name] = newAgent(definition.Name)
+		agents[definition.Name] = agent.NewDefaultAdapter(definition.Name)
 	}
 	mem := memory.New(cfg.MemoryDir())
+	taskConfig := cfg
+	if !options.SharedHost && t.Agent == "" {
+		if installed := agent.Default(cfg.DefaultAgent, agent.Installed()); installed != "" && installed != cfg.DefaultAgent {
+			resolved := *cfg
+			resolved.DefaultAgent = installed
+			taskConfig = &resolved
+		}
+	}
 
 	builder := &orchestrator.Builder{
 		Store:  s,
 		Memory: mem,
-		Config: cfg,
+		Config: taskConfig,
 		Agents: agents,
 	}
 

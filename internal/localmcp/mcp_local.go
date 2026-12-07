@@ -173,8 +173,18 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func serveStdio(ctx context.Context, in io.Reader, out io.Writer, handle func(context.Context, localMCPRequest) (localMCPResponse, bool)) error {
+	return serveStdioRequests(ctx, in, out, handle, false)
+}
+
+func serveLocalStdio(ctx context.Context, in io.Reader, out io.Writer, handle func(context.Context, localMCPRequest) (localMCPResponse, bool)) error {
+	return serveStdioRequests(ctx, in, out, handle, true)
+}
+
+func serveStdioRequests(ctx context.Context, in io.Reader, out io.Writer, handle func(context.Context, localMCPRequest) (localMCPResponse, bool), drainOnEOF bool) error {
 	callCtx, cancelCalls := context.WithCancel(ctx)
 	defer cancelCalls()
+	drainCtx, cancelDrain := context.WithCancel(ctx)
+	defer cancelDrain()
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	encoder := json.NewEncoder(out)
@@ -236,7 +246,11 @@ scanLoop:
 				}
 				continue
 			}
-			requestCtx, finish, ok := lifetimes.Start(callCtx, mcpRequestKey(request.ID))
+			parent := callCtx
+			if drainOnEOF && request.Method == "tools/call" {
+				parent = drainCtx
+			}
+			requestCtx, finish, ok := lifetimes.Start(parent, mcpRequestKey(request.ID))
 			if !ok {
 				<-requestSlots
 				writeResponse(localMCPResponse{JSONRPC: "2.0", ID: request.ID, Error: &localMCPError{Code: -32600, Message: "duplicate active request ID"}})
@@ -257,9 +271,12 @@ scanLoop:
 		dispatch(callCtx, request)
 	}
 	scanErr := scanner.Err()
-	// stdin EOF means the owning MCP client is gone. Cancel bounded waits and
-	// transport calls, but not the durable sessions/runs they were observing.
+	// A local client can close its request stream and continue reading replies.
+	// A failed stream still cancels the outstanding requests.
 	cancelCalls()
+	if scanErr != nil {
+		cancelDrain()
+	}
 	calls.Wait()
 	if scanErr != nil {
 		return fmt.Errorf("read MCP request: %w", scanErr)

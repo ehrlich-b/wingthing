@@ -34,11 +34,11 @@ func testLocalWing(t *testing.T) *config.Config {
 	return cfg
 }
 
-func TestNoWingFailsWithoutSpawning(t *testing.T) {
+func TestNoAutostartFailsWithoutSpawning(t *testing.T) {
 	dir := filepath.Join(testsocket.Dir(t), "absent-state")
 	t.Setenv("WINGTHING_DIR", dir)
 	cmd := mcpCmd()
-	cmd.SetArgs([]string{"stdio"})
+	cmd.SetArgs([]string{"stdio", "--no-autostart"})
 	cmd.SetIn(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"))
 	var out bytes.Buffer
 	cmd.SetOut(&out)

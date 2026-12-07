@@ -776,25 +776,29 @@ func initCmd() *cobra.Command {
 				return fmt.Errorf("inspect identity: %w", err)
 			}
 
-			// Init database
 			s, err := store.Open(cfg.DBPath())
 			if err != nil {
 				return fmt.Errorf("init db: %w", err)
 			}
-			if err := s.Close(); err != nil {
-				return fmt.Errorf("close initialized database: %w", err)
+			defer cmdutil.CloseWithLog("store", s)
+
+			installed := agent.Installed()
+			for _, definition := range installed {
+				record := &store.Agent{
+					Name: definition.Name, Adapter: definition.Name, Command: definition.Command,
+					ContextWindow: agent.NewDefaultAdapter(definition.Name).ContextWindow(),
+				}
+				if err := s.InsertDiscoveredAgent(record); err != nil {
+					return fmt.Errorf("configure agent %s: %w", definition.Name, err)
+				}
 			}
 
-			// Detect agents
 			fmt.Println("initialized:", cfg.Dir)
 			fmt.Println("  memory:", cfg.MemoryDir())
 			fmt.Println("  skills:", cfg.SkillsDir())
 			fmt.Println("  db:", cfg.DBPath())
-
-			for _, definition := range agent.Definitions() {
-				if _, err := exec.LookPath(definition.Command); err == nil {
-					fmt.Printf("  agent found: %s\n", definition.Name)
-				}
+			for _, definition := range installed {
+				fmt.Printf("  agent found: %s\n", definition.Name)
 			}
 
 			return nil

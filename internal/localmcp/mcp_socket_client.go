@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/ehrlich-b/wingthing/internal/control"
 	"github.com/ehrlich-b/wingthing/internal/controlsocket"
@@ -18,14 +19,24 @@ import (
 func ServeLocalWingClient(ctx context.Context, version, dir, clientName, conversation string, unsandboxed bool, in io.Reader, out io.Writer) error {
 	client, err := controlsocket.Dial(ctx, dir, controlsocket.Hello{Client: clientName, Conversation: conversation, Unsandboxed: unsandboxed})
 	if err != nil {
-		if conversation != "" && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
-			return fmt.Errorf("bound stdio cannot reach the wing control socket under this sandbox policy; use the host mailbox with protected state outside the writable workspace: %w", err)
-		}
-		return err
+		return LocalStdioConnectError(conversation, err)
 	}
 	defer client.Close()
+	return ServeLocalWingStdio(ctx, version, client, in, out)
+}
+
+// LocalStdioConnectError preserves the recovery guidance for scoped clients.
+func LocalStdioConnectError(conversation string, err error) error {
+	if conversation != "" && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
+		return fmt.Errorf("bound stdio cannot reach the wing control socket under this sandbox policy; use the host mailbox with protected state outside the writable workspace: %w", err)
+	}
+	return err
+}
+
+// ServeLocalWingStdio serves a connected local client. The caller owns client.
+func ServeLocalWingStdio(ctx context.Context, version string, client *controlsocket.Client, in io.Reader, out io.Writer) error {
 	proxy := &localWingProxy{version: version, client: client}
-	return serveStdio(ctx, in, out, proxy.handle)
+	return serveLocalStdio(ctx, in, out, proxy.handle)
 }
 
 type localWingProxy struct {
@@ -194,5 +205,31 @@ func (s *localWingProxy) forward(ctx context.Context, name string, args json.Raw
 	if s.forwardTool != nil {
 		return s.forwardTool(ctx, name, args)
 	}
+	if !s.aggregate && name != control.MCPTaskResult {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, localStdioToolTimeout(name, args, 30*time.Second))
+		defer cancel()
+	}
 	return s.client.Call(ctx, name, args)
+}
+
+// The wing applies the requested wait and returns a tool result. Bound the
+// transport separately, leaving time for dispatch and the reply.
+func localStdioToolTimeout(name string, args json.RawMessage, fallback time.Duration) time.Duration {
+	switch name {
+	case "agent_wait", "agent_wait_any", "session_wait", "terminal_wait", "session_prompt":
+		seconds := 30.0
+		if name == "session_prompt" {
+			seconds = 15
+		}
+		var request struct {
+			Seconds float64 `json:"timeout_seconds"`
+		}
+		if json.Unmarshal(args, &request) == nil && request.Seconds > 0 {
+			seconds = min(request.Seconds, 3600)
+		}
+		return time.Duration(seconds*float64(time.Second)) + 5*time.Second
+	default:
+		return fallback
+	}
 }

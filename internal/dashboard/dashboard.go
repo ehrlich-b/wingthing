@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/config"
 	"github.com/ehrlich-b/wingthing/internal/eggclient"
 	"github.com/ehrlich-b/wingthing/internal/onboarding"
@@ -39,7 +40,11 @@ func Run(ctx context.Context, version string, streams remotepkg.IO) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	s := &state{machines: map[string]machine{"local": {}}, defaultAgent: cfg.DefaultAgent, defaultCWD: cwd, home: home, localDir: cfg.Dir, agents: onboarding.Discover(), persistAttention: true, theme: detectTheme()}
+	defaultAgent := cfg.DefaultAgent
+	if installed := agent.Default(defaultAgent, agent.Installed()); installed != "" {
+		defaultAgent = installed
+	}
+	s := &state{machines: map[string]machine{"local": {}}, defaultAgent: defaultAgent, defaultCWD: cwd, home: home, localDir: cfg.Dir, agents: onboarding.Discover(), persistAttention: true, theme: detectTheme()}
 	wc, err := config.LoadWingConfig(cfg.Dir)
 	if err != nil {
 		return err

@@ -1,5 +1,7 @@
 package agent
 
+import "os/exec"
+
 // Definition is the executable contract Wingthing uses to discover and start
 // an interactive coding agent. Headless prompt adapters live beside this
 // catalog, but discovery and PTY launch must share this single source of truth.
@@ -131,4 +133,29 @@ func InteractiveInvocation(name string, unattended bool, resumeSessionID string,
 	// returned argv, and the returned argv must not be reachable from theirs.
 	args = append(args, extra...)
 	return definition.Command, args, true
+}
+
+// Installed returns the supported commands found on PATH, in preference order.
+func Installed() []Definition {
+	var installed []Definition
+	for _, definition := range Definitions() {
+		if _, err := exec.LookPath(definition.Command); err == nil {
+			installed = append(installed, definition)
+		}
+	}
+	return installed
+}
+
+// Default selects the configured agent if installed, or the first installed
+// alternative. An empty result means there is no installed agent.
+func Default(configured string, installed []Definition) string {
+	for _, definition := range installed {
+		if definition.Name == configured {
+			return configured
+		}
+	}
+	if len(installed) != 0 {
+		return installed[0].Name
+	}
+	return ""
 }

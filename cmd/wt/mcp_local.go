@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
 	"github.com/ehrlich-b/wingthing/internal/config"
+	"github.com/ehrlich-b/wingthing/internal/controlsocket"
 	"github.com/ehrlich-b/wingthing/internal/localmcp"
 	"github.com/spf13/cobra"
 )
@@ -20,12 +22,13 @@ func mcpCmd() *cobra.Command {
 	var executionID string
 	var hostMailbox string
 	var unsandboxed bool
+	var noAutostart bool
 	stdioCmd := &cobra.Command{
 		Use:          "stdio",
 		SilenceUsage: true,
 		Short:        "Run the local Wingthing MCP server over stdin/stdout",
 		Long: "Run a newline-delimited MCP server that lets a local LLM client discover agents, " +
-			"control persistent terminals and run agents through an independently running local wing.",
+			"control persistent terminals and run agents through a local wing. Starts a local-only wing if needed.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if hostMailbox != "" || executionID != "" {
@@ -45,9 +48,18 @@ func mcpCmd() *cobra.Command {
 			if name == "" {
 				name = strings.TrimSpace(os.Getenv("WT_MCP_CLIENT"))
 			}
-			return localmcp.ServeLocalWingClient(cmd.Context(), version, dir, name, conversationID, unsandboxed, cmd.InOrStdin(), cmd.OutOrStdout())
+			hello := controlsocket.Hello{Client: name, Conversation: conversationID, Unsandboxed: unsandboxed}
+			client, err := connectLocalWing(cmd.Context(), dir, hello, !noAutostart && conversationID == "", func() {
+				fmt.Fprintln(cmd.ErrOrStderr(), "Started a local-only wing.")
+			})
+			if err != nil {
+				return localmcp.LocalStdioConnectError(conversationID, err)
+			}
+			defer client.Close()
+			return localmcp.ServeLocalWingStdio(cmd.Context(), version, client, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
+	stdioCmd.Flags().BoolVar(&noAutostart, "no-autostart", false, "require an already running local wing")
 	stdioCmd.Flags().StringVar(&clientName, "client", "", "local MCP principal name (or WT_MCP_CLIENT)")
 	stdioCmd.Flags().StringVar(&conversationID, "conversation", "", "bind child launches to an existing owner conversation")
 	stdioCmd.Flags().StringVar(&executionID, "execution", "", "exact parent execution session served by --host-mailbox")

@@ -491,7 +491,7 @@ func TestRunTaskDirectProviderArguments(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			stream, err := newAgent(provider).Run(ctx, task.What+"\n\n"+orchestrator.FormatDocs, agent.RunOpts{WorkDir: workDir, Model: task.Model})
+			stream, err := agent.NewDefaultAdapter(provider).Run(ctx, task.What+"\n\n"+orchestrator.FormatDocs, agent.RunOpts{WorkDir: workDir, Model: task.Model})
 			if err != nil {
 				t.Fatal(err)
 			}

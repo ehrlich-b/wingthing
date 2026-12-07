@@ -1,11 +1,9 @@
 package localmcp
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -281,7 +279,7 @@ func TestHostMailboxEnvelopesRejectAuthorityFieldsAndBounds(t *testing.T) {
 	}
 }
 
-func TestHostMailboxStdioClientRestoresCallerIDsAndSkipsNotifications(t *testing.T) {
+func TestDogfoodHostMailboxStdioDrainsOnEOF(t *testing.T) {
 	dir, root := openTestMailbox(t)
 	epoch, _ := newMailboxID()
 	publishTestReady(t, root, "conv", "exec", epoch, true)
@@ -315,33 +313,24 @@ func TestHostMailboxStdioClientRestoresCallerIDsAndSkipsNotifications(t *testing
 		}
 	}()
 	defer close(stop)
-	// Like the direct stdio server, stdin EOF cancels waits, so the provider
-	// keeps stdin open until it has its reply.
-	inputReader, inputWriter := io.Pipe()
-	outputReader, outputWriter := io.Pipe()
-	finished := make(chan error, 1)
-	go func() {
-		finished <- ServeConversationMailboxClient(context.Background(), inputReader, outputWriter, dir, "conv", "exec")
-	}()
-	if _, err := io.WriteString(inputWriter, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n"+`{"jsonrpc":"2.0","id":"call-7","method":"tools/list"}`+"\n"); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	input := strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n" +
+		`{"jsonrpc":"2.0","id":"call-7","method":"tools/call","params":{"name":"wingthing_capabilities","arguments":{}}}` + "\n")
+	var reply strings.Builder
+	if err := ServeConversationMailboxClient(ctx, input, &reply, dir, "conv", "exec"); err != nil {
 		t.Fatal(err)
 	}
-	line, err := bufio.NewReader(outputReader).ReadString('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = inputWriter.Close()
-	if err := <-finished; err != nil {
-		t.Fatal(err)
-	}
+	line := reply.String()
+	t.Logf("host mailbox reply after stdin EOF: %s", line)
 	var response struct {
 		ID     string         `json:"id"`
 		Result map[string]any `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(line), &response); err != nil || response.ID != "call-7" || response.Result["method"] != "tools/list" {
+	if err := json.Unmarshal([]byte(line), &response); err != nil || response.ID != "call-7" || response.Result["method"] != "tools/call" {
 		t.Fatalf("stdio response %q: %v", line, err)
 	}
-	if method := <-served; method != "tools/list" || len(served) != 0 {
+	if method := <-served; method != "tools/call" || len(served) != 0 {
 		t.Fatalf("forwarded %q plus %d more; notifications must stay local", method, len(served))
 	}
 	var output strings.Builder

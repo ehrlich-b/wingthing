@@ -33,7 +33,7 @@ func TestWTStdioProcessFixture(t *testing.T) {
 		return
 	}
 	cmd := mcpCmd()
-	cmd.SetArgs([]string{"stdio"})
+	cmd.SetArgs([]string{"stdio", "--no-autostart"})
 	if err := cmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
