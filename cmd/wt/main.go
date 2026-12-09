@@ -104,59 +104,31 @@ func newRootCommand() *cobra.Command {
 		return bindVerifiedCLI(cmd, expectedWingID)
 	}
 
-	root.AddCommand(
-		runCmd(),
-		runInspectCmd(),
-		startCmd(),
-		stopCmd(),
-		timelineCmd(),
-		threadCmd(),
-		statusCmd(),
-		logCmd(),
-		agentCmd(),
-		scheduleCmd(),
-		retryCmd(),
-		promptCmd(),
-		initCmd(),
-		loginCmd(),
-		logoutCmd(),
-		whoamiCmd(),
-		phoneCmd(),
-		pairCmd(),
-		devicesCmd(),
-		supportCmd(),
-		embedCmd(),
-		doctorCmd(),
-		serveCmd(),
-		wingCmd(),
-		roostCmd(),
-		eggCmd(),
-		claudeCmd(),
-		codexCmd(),
-		setupCmd(),
-		terminalCmd(),
-		attachCmd(),
-		pinCmd(true),
-		pinCmd(false),
-		sessionCmd(),
-		searchCmd(),
-		conversationCmd(),
-		wingsCmd(),
-		keygenCmd(),
-		updateCmd(),
-		channelCmd(),
-		toolCallCmd(),
-		toolListCmd(),
-		mcpCmd(),
-		localCertCmd(),
-		remoteCmd(),
-		contextCmd(),
-		remoteEnterCmd(),
+	root.AddGroup(
+		&cobra.Group{ID: "everyday", Title: "Everyday:"},
+		&cobra.Group{ID: "agents", Title: "Agents and MCP:"},
+		&cobra.Group{ID: "machines", Title: "Machines and remote:"},
+		&cobra.Group{ID: "admin", Title: "Admin:"},
 	)
-	if config.Channel() == "preview" {
-		root.AddCommand(previewProviderCmd())
+	addGroup := func(id string, commands ...*cobra.Command) {
+		for _, cmd := range commands {
+			cmd.GroupID = id
+		}
+		root.AddCommand(commands...)
 	}
-	root.AddCommand(permissionCommand())
+	addGroup("everyday", eggCmd(), attachCmd(), wingCmd(), roostCmd(), mcpCmd(),
+		setupCmd(), claudeCmd(), codexCmd(), terminalCmd(), sessionCmd(), searchCmd())
+	addGroup("agents", agentCmd(), conversationCmd(), runCmd(), runInspectCmd(), promptCmd(),
+		scheduleCmd(), retryCmd(), logCmd(), statusCmd(), timelineCmd(), threadCmd(), embedCmd(), toolCallCmd(), toolListCmd())
+	addGroup("machines", contextCmd(), remoteCmd(), remoteEnterCmd(), wingsCmd(), phoneCmd(),
+		pairCmd(), devicesCmd(), pinCmd(true), pinCmd(false), startCmd(), stopCmd())
+	addGroup("admin", initCmd(), loginCmd(), logoutCmd(), whoamiCmd(), doctorCmd(), supportCmd(),
+		serveCmd(), keygenCmd(), updateCmd(), channelCmd(), localCertCmd(), permissionCommand())
+	if config.Channel() == "preview" {
+		addGroup("admin", previewProviderCmd())
+	}
+	root.SetHelpCommandGroupID("everyday")
+	root.SetCompletionCommandGroupID("admin")
 	return root
 }
 
@@ -600,7 +572,8 @@ func agentCmd() *cobra.Command {
 	}
 	waitAny.Flags().Float64Var(&timeoutSeconds, "timeout", 30, "wait timeout in seconds (0.1-600)")
 	waitAny.Flags().StringVar(&clientName, "client", "", "local MCP client name (or WT_MCP_CLIENT)")
-	ag.AddCommand(waitAny, agentInventoryCmd(false), agentInventoryCmd(true))
+	ag.AddCommand(agentRunCmd(), agentRunIDCmd("result"), agentRunIDCmd("stop"),
+		waitAny, agentInventoryCmd(false), agentInventoryCmd(true))
 	return ag
 }
 

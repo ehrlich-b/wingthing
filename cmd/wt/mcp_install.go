@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ehrlich-b/wingthing/internal/config"
+	remotepkg "github.com/ehrlich-b/wingthing/internal/remote"
+	"github.com/spf13/cobra"
+)
+
+func installMCPCmd() *cobra.Command {
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:       "install claude|codex",
+		Short:     "Register Wingthing in an agent's MCP configuration and smoke-test the connection",
+		Long:      "Register local stdio MCP in Claude Code's user configuration or in Codex. Start a wing with wt wing start --local-only before installing so the smoke can reach it.",
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"claude", "codex"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			provider := args[0]
+			executable, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			dir, err := config.StateDir()
+			if err != nil {
+				return err
+			}
+			dir, err = filepath.Abs(dir)
+			if err != nil {
+				return err
+			}
+			serverArgs := []string{"mcp", "stdio", "--client", provider}
+			stateEnv := "WINGTHING_DIR=" + dir
+			add := []string{"mcp", "add", "--env", stateEnv, "wingthing", "--", executable}
+			if provider == "claude" {
+				// Claude's variadic --env must follow the server name.
+				add = []string{"mcp", "add", "--scope", "user", "wingthing", "--env", stateEnv, "--", executable}
+			}
+			add = append(add, serverArgs...)
+			out := cmd.OutOrStdout()
+			if dryRun {
+				words := append([]string{provider}, add...)
+				for i, word := range words {
+					words[i] = remotepkg.ShellQuote(word)
+				}
+				_, err := fmt.Fprintln(out, strings.Join(words, " "))
+				return err
+			}
+
+			registration := exec.CommandContext(cmd.Context(), provider, add...)
+			registration.Stdout, registration.Stderr = out, cmd.ErrOrStderr()
+			if err := registration.Run(); err != nil {
+				return fmt.Errorf("register Wingthing with %s: %w", provider, err)
+			}
+			smokeArgs := append(append([]string(nil), serverArgs...), "--no-autostart")
+			if err := smokeMCPStdio(cmd.Context(), executable, smokeArgs, stateEnv, cmd.ErrOrStderr()); err != nil {
+				return fmt.Errorf("MCP smoke failed after registering with %s: %w", provider, err)
+			}
+			_, err = fmt.Fprintln(out, "MCP smoke passed (initialize and wingthing_capabilities).")
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the registration command without making changes")
+	return cmd
+}
+
+func smokeMCPStdio(ctx context.Context, binary string, args []string, stateEnv string, stderr io.Writer) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, binary, args...)
+	child.Env = append(os.Environ(), stateEnv)
+	child.Stderr = stderr
+	in, err := child.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := child.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	defer out.Close()
+	defer in.Close()
+	if err := child.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		if child.ProcessState == nil {
+			cancel()
+			_ = child.Wait()
+		}
+	}()
+
+	encoder, decoder := json.NewEncoder(in), json.NewDecoder(out)
+	call := func(id int, method string, params map[string]any) (map[string]any, error) {
+		request := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+		if err := encoder.Encode(request); err != nil {
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
+		var response struct {
+			Version string         `json:"jsonrpc"`
+			ID      int            `json:"id"`
+			Result  map[string]any `json:"result"`
+			Error   *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := decoder.Decode(&response); err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			return nil, fmt.Errorf("%s: %w", method, err)
+		}
+		if response.Error != nil {
+			return nil, fmt.Errorf("%s: %s", method, response.Error.Message)
+		}
+		if response.Version != "2.0" || response.ID != id || response.Result == nil {
+			return nil, fmt.Errorf("%s returned an invalid response", method)
+		}
+		return response.Result, nil
+	}
+	const protocol = "2025-06-18"
+	init, err := call(1, "initialize", map[string]any{
+		"protocolVersion": protocol, "capabilities": map[string]any{},
+		"clientInfo": map[string]string{"name": "wt-mcp-install", "version": version},
+	})
+	if err != nil {
+		return err
+	}
+	server, _ := init["serverInfo"].(map[string]any)
+	if init["protocolVersion"] != protocol || server["name"] != "wingthing-local" {
+		return fmt.Errorf("unexpected MCP initialize result")
+	}
+	if err := encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
+		return err
+	}
+	result, err := call(2, "tools/call", map[string]any{"name": "wingthing_capabilities", "arguments": map[string]any{}})
+	if err != nil {
+		return err
+	}
+	capabilities, _ := result["structuredContent"].(map[string]any)
+	if result["isError"] == true || capabilities["control_contract"] == nil {
+		return fmt.Errorf("wingthing_capabilities did not return a control contract: %v", result["content"])
+	}
+	if err := in.Close(); err != nil {
+		return err
+	}
+	return child.Wait()
+}

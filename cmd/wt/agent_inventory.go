@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -59,7 +60,10 @@ func agentInventoryCmd(recoverIDs bool) *cobra.Command {
 			return w.Flush()
 		}
 		args, _ := json.Marshal(map[string]any{"limit": limit, "cursor": cursor, "idempotency_key": key, "terminal_window_seconds": window})
-		data, err := call("agent_list", args)
+		data, err := call("agent_runs", args)
+		if errors.Is(err, errors.ErrUnsupported) {
+			data, err = call("agent_list", args)
+		}
 		if err != nil {
 			return err
 		}
@@ -105,7 +109,7 @@ func agentInventoryCmd(recoverIDs bool) *cobra.Command {
 	if recoverIDs {
 		cmd.Flags().IntVar(&maxPages, "max-pages", 20, "discovery page bound (1-100); an unfinished scan is an error")
 	} else {
-		cmd.Flags().StringVar(&cursor, "cursor", "", "opaque continuation cursor from agent_list")
+		cmd.Flags().StringVar(&cursor, "cursor", "", "opaque continuation cursor from agent runs")
 	}
 	return cmd
 }

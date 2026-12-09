@@ -77,3 +77,36 @@ func TestLocalMCPRejectsImplicitDefaultWhenAnyClientsAreConfigured(t *testing.T)
 		t.Fatalf("implicit default error = %v", err)
 	}
 }
+
+func TestLocalMCPProfileOnConnectedWing(t *testing.T) {
+	testLocalWing(t)
+	for _, tc := range []struct {
+		profile  string
+		terminal bool
+	}{
+		{"full", true},
+		{"core", false},
+	} {
+		t.Run(tc.profile, func(t *testing.T) {
+			cmd := mcpCmd()
+			cmd.SetArgs([]string{"stdio", "--no-autostart", "--profile", tc.profile})
+			cmd.SetIn(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+				`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"terminal_list","arguments":{}}}` + "\n"))
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("unexpected responses: %s", out.String())
+			}
+			if strings.Contains(lines[0], `"name":"terminal_list"`) != tc.terminal || !strings.Contains(lines[0], `"name":"agent_runs"`) {
+				t.Errorf("profile tools: %s", lines[0])
+			}
+			if strings.Contains(lines[1], `"unknown tool: terminal_list"`) == tc.terminal {
+				t.Errorf("profile call: %s", lines[1])
+			}
+		})
+	}
+}

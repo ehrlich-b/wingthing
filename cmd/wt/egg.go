@@ -19,6 +19,7 @@ import (
 
 	"time"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/cmdutil"
 	"github.com/ehrlich-b/wingthing/internal/config"
 	"github.com/ehrlich-b/wingthing/internal/control"
@@ -45,11 +46,17 @@ func eggCmd() *cobra.Command {
 	var jsonFlag bool
 	var remoteExactArgvFlag bool
 
+	var agents []string
+	for _, definition := range agent.Definitions() {
+		agents = append(agents, definition.Name)
+	}
+
 	cmd := &cobra.Command{
-		Use:     "sandbox [agent]",
-		Aliases: []string{"egg"},
+		Use:     "egg [agent]",
+		Aliases: []string{"sandbox"},
 		Short:   "Run an agent in a sandboxed session",
-		Long: "Spawns an agent (claude, ollama, codex) inside a per-session sandbox with PTY persistence.\n" +
+		Long: "Start a persistent terminal session in a per-session sandbox.\n" +
+			"Registered agents: " + strings.Join(agents, ", ") + ".\n" +
 			"Set dangerously_skip_permissions in egg.yaml to bypass agent permission prompts.\n\n" +
 			"Arguments after -- are passed through to the agent verbatim.",
 		Args: cobra.ArbitraryArgs,
@@ -59,9 +66,8 @@ func eggCmd() *cobra.Command {
 			}
 			return eggSpawn(cmd.Context(), args[0], configFlag, traceFlag, resumeFlag, nameFlag, cwdFlag, detachFlag || jsonFlag, jsonFlag, unsandboxedFlag, remoteExactArgvFlag, args[1:])
 		},
-		Example: "  wt egg claude\n" +
-			"  wt egg claude --name research -- --model sonnet\n" +
-			"  wt egg codex -- -m gpt-5.6-terra",
+		Example: "  wt egg claude --name research\n" +
+			"  wt egg codex --cwd /path/to/project",
 	}
 
 	cmd.Flags().StringVar(&configFlag, "config", "", "path to egg.yaml (default: discover from cwd, then ~/.wingthing/egg.yaml, then built-in)")

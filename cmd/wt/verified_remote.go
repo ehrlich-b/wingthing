@@ -28,7 +28,7 @@ func bindVerifiedCLI(cmd *cobra.Command, expected string) error {
 		return fmt.Errorf("invalid expected wing ID")
 	}
 	path := strings.TrimPrefix(cmd.CommandPath(), config.BinaryName()+" ")
-	allowed := path == "attach" || path == "claude" || path == "terminal" || path == "sandbox" || path == "pin" || path == "unpin" || path == "session ps" || path == "session rename" || path == "session kill"
+	allowed := path == "attach" || path == "claude" || path == "terminal" || path == "egg" || path == "pin" || path == "unpin" || path == "session ps" || path == "session rename" || path == "session kill"
 	if !allowed {
 		return fmt.Errorf("this command has no wing-owned verified SSH adapter; use the pinned MCP route")
 	}

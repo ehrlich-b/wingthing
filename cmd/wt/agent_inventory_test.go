@@ -19,7 +19,7 @@ func TestAgentListCLIUsesToolSeamAndHelp(t *testing.T) {
 	calls := 0
 	callRunInventoryTool = func(_ context.Context, dir, client, name string, args json.RawMessage) (map[string]any, error) {
 		calls++
-		if client != "read-client" || name != "agent_list" {
+		if client != "read-client" || name != "agent_runs" {
 			t.Fatalf("CLI bypassed tool seam: %s %s", client, name)
 		}
 		var request map[string]any

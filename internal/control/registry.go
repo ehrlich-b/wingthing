@@ -5,6 +5,7 @@ package control
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -472,7 +473,7 @@ func buildTools() []Tool {
 			Grant: "agent.run", Surfaces: both, AuditTargetKeys: []string{"run_id"},
 		},
 		{
-			Name: "agent_list", Title: "Discover durable agent runs",
+			Name: "agent_runs", Title: "Discover durable agent runs",
 			Description: "List owned active runs plus bounded recent terminal metadata, including ordinary and task-augmented runs. Fixed admissions watermark, live lifecycle metadata. Opaque cursors survive restart for 24 hours. Use an exact idempotency_key to reconcile a lost admission without launching work. No prompts, output or provider transcripts.",
 			InputSchema: objectSchema(map[string]any{
 				"limit":                   map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
@@ -611,6 +612,15 @@ func buildTools() []Tool {
 			InputSchema: objectSchema(map[string]any{}), Annotations: readOnly,
 			Grant: "wing.read", Surfaces: []Surface{SurfaceLocalMCP, SurfaceHTTPMCP, SurfaceDirectMCP}, Authority: AuthorityPortal,
 		},
+	}
+	for index, tool := range tools {
+		if tool.Name == "agent_runs" {
+			alias := tool
+			alias.Name = "agent_list"
+			alias.Description = "Compatibility alias for agent_runs. " + tool.Description
+			tools = slices.Insert(tools, index+1, alias)
+			break
+		}
 	}
 	for index, tool := range tools {
 		if tool.Name == "wing_list" {

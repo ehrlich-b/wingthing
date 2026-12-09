@@ -30,9 +30,9 @@ import (
 
 func wingCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "daemon",
-		Aliases: []string{"wing"},
-		Short:   "Run this machine’s wing, locally or through a relay",
+		Use:     "wing",
+		Aliases: []string{"daemon"},
+		Short:   "Start a local wing with wt wing start --local-only",
 		Long:    "Runs this machine’s wing and local control socket.\nWithout registration, 'wt wing start' defaults to local-only; no account or relay is needed.",
 	}
 

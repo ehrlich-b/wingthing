@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -16,13 +17,13 @@ import (
 
 // ServeLocalWingClient owns only the MCP transport. All authority and execution
 // belong to the independently running wing selected by its state directory.
-func ServeLocalWingClient(ctx context.Context, version, dir, clientName, conversation string, unsandboxed bool, in io.Reader, out io.Writer) error {
+func ServeLocalWingClient(ctx context.Context, version, dir, clientName, conversation string, unsandboxed bool, profile string, in io.Reader, out io.Writer) error {
 	client, err := controlsocket.Dial(ctx, dir, controlsocket.Hello{Client: clientName, Conversation: conversation, Unsandboxed: unsandboxed})
 	if err != nil {
 		return LocalStdioConnectError(conversation, err)
 	}
 	defer client.Close()
-	return ServeLocalWingStdio(ctx, version, client, in, out)
+	return ServeLocalWingStdio(ctx, version, client, profile, in, out)
 }
 
 // LocalStdioConnectError preserves the recovery guidance for scoped clients.
@@ -34,18 +35,29 @@ func LocalStdioConnectError(conversation string, err error) error {
 }
 
 // ServeLocalWingStdio serves a connected local client. The caller owns client.
-func ServeLocalWingStdio(ctx context.Context, version string, client *controlsocket.Client, in io.Reader, out io.Writer) error {
-	proxy := &localWingProxy{version: version, client: client}
+func ServeLocalWingStdio(ctx context.Context, version string, client *controlsocket.Client, profile string, in io.Reader, out io.Writer) error {
+	proxy := &localWingProxy{version: version, client: client, core: profile == "core"}
 	return serveLocalStdio(ctx, in, out, proxy.handle)
 }
 
 type localWingProxy struct {
 	protocol       mcpProtocolState
 	aggregate      bool
+	core           bool
 	version        string
 	client         *controlsocket.Client
 	onForwardError func(error)
 	forwardTool    func(context.Context, string, json.RawMessage) (map[string]any, bool, error)
+}
+
+func coreMCPTool(name string) bool {
+	switch name {
+	case "wingthing_capabilities", "wing_list", "agent_run", "agent_start", "agent_status",
+		"agent_wait", "agent_wait_any", "agent_result", "agent_steer", "agent_stop", "agent_runs":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *localWingProxy) handle(ctx context.Context, request localMCPRequest) (localMCPResponse, bool) {
@@ -58,6 +70,9 @@ func (s *localWingProxy) handle(ctx context.Context, request localMCPRequest) (l
 	case "initialize":
 		version := s.protocol.negotiate(request.Params)
 		instructions := "Wingthing manages persistent sessions and bounded agent runs in your local wing. Use terminal tools for PTYs and agent_run for supervised semantic work. Accepted work survives this MCP client exiting."
+		if s.core {
+			instructions = "Wingthing manages durable agent runs on your local wing. Use agent_run for supervised semantic work and agent_runs to find existing runs."
+		}
 		if s.aggregate {
 			instructions = "Wingthing manages durable agents across your local wing and remembered SSH wings. Call wing_list, then pass wing_id to wing-owned tools. Offline entries stay visible; accepted runs survive SSH and MCP disconnects. Reconcile unknown admissions with the original idempotency_key."
 		}
@@ -80,6 +95,9 @@ func (s *localWingProxy) handle(ctx context.Context, request localMCPRequest) (l
 			surface = control.SurfaceDirectMCP
 		}
 		tools := control.Tools(surface)
+		if s.core {
+			tools = slices.DeleteFunc(tools, func(tool control.Tool) bool { return !coreMCPTool(tool.Name) })
+		}
 		if grants := s.client.Welcome.Grants; grants != nil || s.client.Welcome.Tools != nil {
 			filtered := tools[:0]
 			for _, tool := range tools {
@@ -101,7 +119,7 @@ func (s *localWingProxy) handle(ctx context.Context, request localMCPRequest) (l
 			break
 		}
 		tool, known := control.Lookup(call.Name)
-		if !known || !tool.Supports(control.SurfaceLocalMCP) {
+		if !known || !tool.Supports(control.SurfaceLocalMCP) || s.core && !coreMCPTool(call.Name) {
 			response.Error = &localMCPError{Code: -32602, Message: "unknown tool: " + call.Name}
 			break
 		}
@@ -133,6 +151,16 @@ func (s *localWingProxy) handle(ctx context.Context, request localMCPRequest) (l
 		if err != nil {
 			data = control.ErrorResult(err)
 			isError = true
+		}
+		if s.core && call.Name == "wingthing_capabilities" && !isError {
+			if contract, ok := data["control_contract"].(map[string]any); ok {
+				if operations, ok := contract["operations"].([]any); ok {
+					contract["operations"] = slices.DeleteFunc(operations, func(operation any) bool {
+						name, _ := operation.(string)
+						return !coreMCPTool(name)
+					})
+				}
+			}
 		}
 		response.Result = localMCPToolResult(data, isError)
 	case "tasks/get", "tasks/result", "tasks/list", "tasks/cancel":

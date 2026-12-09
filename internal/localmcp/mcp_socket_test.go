@@ -56,7 +56,7 @@ func TestBoundStdioUnavailableSocketExplainsMailbox(t *testing.T) {
 	var output bytes.Buffer
 	requests := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}` + "\n" +
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"agent_start","arguments":{"agent":"claude","request_id":"child"}}}` + "\n")
-	err = ServeLocalWingClient(t.Context(), "test", dir, "owner", "parent", false, requests, &output)
+	err = ServeLocalWingClient(t.Context(), "test", dir, "owner", "parent", false, "full", requests, &output)
 	if err == nil || !strings.Contains(err.Error(), "host mailbox") {
 		t.Fatalf("bound MCP lost its launch before reservation without mailbox guidance: %v", err)
 	}
