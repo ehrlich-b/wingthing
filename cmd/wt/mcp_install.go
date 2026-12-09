@@ -65,12 +65,38 @@ func installMCPCmd() *cobra.Command {
 			if err := smokeMCPStdio(cmd.Context(), executable, smokeArgs, stateEnv, cmd.ErrOrStderr()); err != nil {
 				return fmt.Errorf("MCP smoke failed after registering with %s: %w", provider, err)
 			}
+			if provider == "claude" {
+				if err := smokeClaudeRegistration(cmd.Context()); err != nil {
+					return fmt.Errorf("MCP smoke failed after registering with claude: %w", err)
+				}
+			}
 			_, err = fmt.Fprintln(out, "MCP smoke passed (initialize and wingthing_capabilities).")
 			return err
 		},
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the registration command without making changes")
 	return cmd
+}
+
+// Claude may prefer a project-local server over the newly registered user server.
+// Check its own resolution and connection status in the caller's working directory.
+func smokeClaudeRegistration(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "claude", "mcp", "get", "wingthing").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("claude mcp get wingthing: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	var userScope, connected bool
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
+		userScope = userScope || strings.HasPrefix(line, "Scope: User config ")
+		connected = connected || line == "Status: ✔ Connected"
+	}
+	if !userScope || !connected {
+		return fmt.Errorf("Claude did not connect to the installed user server in this directory: %s", strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func smokeMCPStdio(ctx context.Context, binary string, args []string, stateEnv string, stderr io.Writer) error {

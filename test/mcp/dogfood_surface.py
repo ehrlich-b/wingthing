@@ -94,6 +94,19 @@ def install(binary, env):
         print(installed.strip())
         print(f"{path}: {json.dumps(server, sort_keys=True)}")
 
+    # A project-local entry wins over the new user registration in Claude.
+    project = Path(env["HOME"]) / "shadow-project"
+    project.mkdir()
+    shadow_env = {**env, "CLAUDE_CONFIG_DIR": str(Path(env["HOME"]) / ".claude-shadow")}
+    subprocess.run(["claude", "mcp", "add", "--scope", "local", "wingthing", "--", "/bin/false"],
+                   cwd=project, env=shadow_env, check=True, capture_output=True, text=True, timeout=15)
+    shadow = subprocess.run([binary, "mcp", "install", "claude"], cwd=project, env=shadow_env,
+                            capture_output=True, text=True, timeout=45)
+    assert shadow.returncode != 0 and "Claude did not connect to the installed user server" in shadow.stderr, shadow
+    assert "MCP smoke passed" not in shadow.stdout, shadow
+    assert "Scope: Local config" in shadow.stderr and "Failed to connect" in shadow.stderr, shadow.stderr
+    print(f"claude shadowed by local server: exit {shadow.returncode}, {shadow.stderr.strip()}")
+
     unavailable = {**env, "WINGTHING_DIR": str(Path(env["WINGTHING_DIR"]) / "absent")}
     smoke_failure = subprocess.run([binary, "mcp", "install", "codex"], env=unavailable,
                                    cwd=env["HOME"], capture_output=True, text=True, timeout=30)
