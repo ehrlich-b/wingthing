@@ -104,8 +104,9 @@ func smokeCodexRegistration(ctx context.Context, executable string, args []strin
 			EnvVars []string          `json:"env_vars"`
 			CWD     *string           `json:"cwd"`
 		} `json:"transport"`
-		EnabledTools  []string `json:"enabled_tools"`
-		DisabledTools []string `json:"disabled_tools"`
+		EnabledTools   []string `json:"enabled_tools"`
+		DisabledTools  []string `json:"disabled_tools"`
+		StartupTimeout *float64 `json:"startup_timeout_sec"`
 	}
 	if err := json.Unmarshal(output, &server); err != nil {
 		return fmt.Errorf("decode codex mcp get wingthing: %w", err)
@@ -115,6 +116,12 @@ func smokeCodexRegistration(ctx context.Context, executable string, args []strin
 		!reflect.DeepEqual(t.Args, args) || !reflect.DeepEqual(t.Env, map[string]string{"WINGTHING_DIR": stateDir}) ||
 		len(t.EnvVars) != 0 || t.CWD != nil || server.EnabledTools != nil || len(server.DisabledTools) != 0 {
 		return fmt.Errorf("Codex does not resolve to the installed Wingthing server in this directory; check project configuration")
+	}
+	// The direct stdio smoke cannot prove that Codex can initialize within a
+	// customized startup deadline, including zero. Fail closed instead of
+	// reporting a connection that the provider may be unable to establish.
+	if server.StartupTimeout != nil {
+		return fmt.Errorf("cannot verify Codex connection with a customized startup_timeout_sec; remove the override and retry")
 	}
 	return nil
 }

@@ -120,6 +120,17 @@ def install(binary, env):
     assert "MCP smoke passed" not in shadow.stdout, shadow
     print(f"codex shadowed by trusted project: exit {shadow.returncode}, {shadow.stderr.strip()}")
 
+    # Codex applies this deadline even when every checked transport field matches.
+    # A direct stdio smoke must not claim that the provider can initialize.
+    for timeout in ("0.0", "0.001"):
+        (codex_project / ".codex" / "config.toml").write_text(
+            f'[mcp_servers.wingthing]\nstartup_timeout_sec = {timeout}\n')
+        shadow = subprocess.run([binary, "mcp", "install", "codex"], cwd=codex_project, env=env,
+                                capture_output=True, text=True, timeout=45)
+        assert shadow.returncode != 0 and "customized startup_timeout_sec" in shadow.stderr, shadow
+        assert "MCP smoke passed" not in shadow.stdout, shadow
+        print(f"codex startup timeout {timeout}: exit {shadow.returncode}, {shadow.stderr.strip()}")
+
     unavailable = {**env, "WINGTHING_DIR": str(Path(env["WINGTHING_DIR"]) / "absent")}
     smoke_failure = subprocess.run([binary, "mcp", "install", "codex"], env=unavailable,
                                    cwd=env["HOME"], capture_output=True, text=True, timeout=30)
