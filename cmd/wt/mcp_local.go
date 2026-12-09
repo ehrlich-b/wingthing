@@ -12,6 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const mcpNoAutostartEnv = "WT_MCP_NO_AUTOSTART"
+
 func mcpCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
@@ -56,7 +58,9 @@ func mcpCmd() *cobra.Command {
 				name = strings.TrimSpace(os.Getenv("WT_MCP_CLIENT"))
 			}
 			hello := controlsocket.Hello{Client: name, Conversation: conversationID, Unsandboxed: unsandboxed}
-			client, err := connectLocalWing(cmd.Context(), dir, hello, !noAutostart && conversationID == "", func() {
+			isCodexSmoke := name == "codex" && os.Getenv(mcpNoAutostartEnv) == "1"
+			autostart := !noAutostart && !isCodexSmoke && conversationID == ""
+			client, err := connectLocalWing(cmd.Context(), dir, hello, autostart, func() {
 				fmt.Fprintln(cmd.ErrOrStderr(), "Started a local-only wing.")
 			})
 			if err != nil {

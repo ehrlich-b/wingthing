@@ -68,6 +68,107 @@ def profile(binary, env, variant):
         return listing, size
 
 
+def codex_tool_call(project, env):
+    # Make an independent call through the provider using the installed config.
+    with subprocess.Popen(["codex", "app-server", "--listen", "stdio://"],
+                          cwd=project, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, bufsize=0) as process:
+        def send(message):
+            process.stdin.write(json.dumps(message).encode() + b"\n")
+
+        def call(request_id, method, params):
+            send({"id": request_id, "method": method, "params": params})
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and select.select(
+                    [process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                wire = process.stdout.readline()
+                assert wire, f"Codex exited while handling {method}"
+                response = json.loads(wire)
+                if response.get("id") == request_id:
+                    return response
+            raise AssertionError(f"Codex did not respond to {method}")
+
+        try:
+            assert "result" in call(1, "initialize", {"clientInfo": {
+                "name": "wingthing-fixture", "version": "1",
+            }})
+            send({"method": "initialized"})
+            thread = call(2, "thread/start", {"cwd": str(project), "ephemeral": True})
+            assert "result" in thread, thread
+            thread_id = thread["result"]["thread"]["id"]
+            return call(3, "mcpServer/tool/call", {
+                "threadId": thread_id, "server": "wingthing",
+                "tool": "wingthing_capabilities", "arguments": {},
+            })
+        finally:
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+
+
+def codex_smoke(binary, env, base=False):
+    fixtures = [
+        ("tool_timeout_sec 0.0", binary, "tool_timeout_sec = 0.0", "timed out"),
+        ("defaults", binary, "", ""),
+        ("tool_timeout_sec 0.000001", binary, "tool_timeout_sec = 0.000001", "timed out"),
+        ("startup_timeout_sec 0.0", binary, "startup_timeout_sec = 0.0", "startup_timeout_sec"),
+        ("/bin/false override", "/bin/false", "", "startup failed"),
+    ]
+    if base:
+        fixtures = fixtures[:1]
+    for index, (name, command, override, cause) in enumerate(fixtures):
+        project = Path(env["HOME"]) / f"codex-project-{index}"
+        (project / ".codex").mkdir(parents=True)
+        subprocess.run(["git", "init", "--quiet", str(project)], env=env, check=True)
+        codex_home = Path(env["HOME"]) / f"codex-home-{index}"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n')
+        if cause:
+            # Codex validates the transport in the project layer itself.
+            (project / ".codex" / "config.toml").write_text(
+                f'[mcp_servers.wingthing]\ncommand = {json.dumps(command)}\n'
+                'args = ["mcp", "stdio", "--client", "codex"]\n'
+                f'{override}\n'
+                f'[mcp_servers.wingthing.env]\nWINGTHING_DIR = {json.dumps(env["WINGTHING_DIR"])}\n')
+        fixture_env = {**env, "CODEX_HOME": str(codex_home)}
+        installed = subprocess.run([binary, "mcp", "install", "codex"], cwd=project, env=fixture_env,
+                                   capture_output=True, text=True, timeout=45)
+        output = installed.stderr if installed.returncode else installed.stdout
+        lines = output.strip().splitlines()
+        if len(lines) > 1 and installed.returncode:
+            print(output.strip(), flush=True)
+        print(f"{name}: installer exit {installed.returncode}, last line: {lines[-1] if lines else '(empty)'}",
+              flush=True)
+        if index == 0:
+            response = codex_tool_call(project, fixture_env)
+            print(f"{name}: native Codex call: {json.dumps(response)}", flush=True)
+            assert "timed out" in response["error"]["message"].lower(), response
+        if cause and not base:
+            assert installed.returncode != 0 and "MCP smoke failed" in installed.stderr, installed
+            assert cause in installed.stderr.lower(), installed
+            assert "MCP smoke passed" not in installed.stdout, installed
+        else:
+            assert installed.returncode == 0 and "MCP smoke passed" in installed.stdout, installed
+    if base:
+        return
+
+    absent_state = Path(env["WINGTHING_DIR"]).with_name("absent")
+    absent_state.mkdir()
+    absent_codex_home = Path(env["HOME"]) / "codex-home-absent"
+    absent_codex_home.mkdir()
+    unavailable = {**env, "WINGTHING_DIR": str(absent_state), "CODEX_HOME": str(absent_codex_home)}
+    smoke_failure = subprocess.run([binary, "mcp", "install", "codex"], env=unavailable,
+                                   cwd=env["HOME"], capture_output=True, text=True, timeout=45)
+    assert smoke_failure.returncode != 0 and "MCP smoke failed" in smoke_failure.stderr, smoke_failure
+    last_line = smoke_failure.stderr.strip().splitlines()[-1]
+    print(f"no running wing: installer exit {smoke_failure.returncode}, last line: {last_line}", flush=True)
+    assert "MCP smoke passed" not in smoke_failure.stdout, smoke_failure
+    assert not any(absent_state.iterdir()), "Codex smoke started a wing"
+
+
 def install(binary, env):
     fixtures = Path(__file__).resolve().parent
     configs = {
@@ -107,40 +208,12 @@ def install(binary, env):
     assert "Scope: Local config" in shadow.stderr and "Failed to connect" in shadow.stderr, shadow.stderr
     print(f"claude shadowed by local server: exit {shadow.returncode}, {shadow.stderr.strip()}")
 
-    # A trusted Codex project can override individual fields of the user server.
-    codex_project = Path(env["HOME"]) / "codex-shadow-project"
-    (codex_project / ".codex").mkdir(parents=True)
-    (codex_project / ".codex" / "config.toml").write_text(
-        '[mcp_servers.wingthing]\ncommand = "/bin/false"\n')
-    with (Path(env["CODEX_HOME"]) / "config.toml").open("a") as config:
-        config.write(f'\n[projects.{json.dumps(str(codex_project))}]\ntrust_level = "trusted"\n')
-    shadow = subprocess.run([binary, "mcp", "install", "codex"], cwd=codex_project, env=env,
-                            capture_output=True, text=True, timeout=45)
-    assert shadow.returncode != 0 and "Codex does not resolve to the installed Wingthing server" in shadow.stderr, shadow
-    assert "MCP smoke passed" not in shadow.stdout, shadow
-    print(f"codex shadowed by trusted project: exit {shadow.returncode}, {shadow.stderr.strip()}")
-
-    # Codex applies this deadline even when every checked transport field matches.
-    # A direct stdio smoke must not claim that the provider can initialize.
-    for timeout in ("0.0", "0.001"):
-        (codex_project / ".codex" / "config.toml").write_text(
-            f'[mcp_servers.wingthing]\nstartup_timeout_sec = {timeout}\n')
-        shadow = subprocess.run([binary, "mcp", "install", "codex"], cwd=codex_project, env=env,
-                                capture_output=True, text=True, timeout=45)
-        assert shadow.returncode != 0 and "customized startup_timeout_sec" in shadow.stderr, shadow
-        assert "MCP smoke passed" not in shadow.stdout, shadow
-        print(f"codex startup timeout {timeout}: exit {shadow.returncode}, {shadow.stderr.strip()}")
-
-    unavailable = {**env, "WINGTHING_DIR": str(Path(env["WINGTHING_DIR"]) / "absent")}
-    smoke_failure = subprocess.run([binary, "mcp", "install", "codex"], env=unavailable,
-                                   cwd=env["HOME"], capture_output=True, text=True, timeout=30)
-    assert smoke_failure.returncode != 0 and "MCP smoke failed" in smoke_failure.stderr, smoke_failure
-    print(f"codex without a running fixture wing: exit {smoke_failure.returncode}, {smoke_failure.stderr.strip()}")
+    codex_smoke(binary, env)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("check", choices=["install", "profiles"])
+    parser.add_argument("check", choices=["install", "profiles", "codex-smoke", "codex-smoke-base"])
     parser.add_argument("binary", type=lambda path: str(Path(path).resolve()))
     parser.add_argument("scratch", type=Path)
     args = parser.parse_args()
@@ -154,7 +227,7 @@ def main():
                "XDG_CONFIG_HOME": str(home / ".config"), "XDG_DATA_HOME": str(home / ".local/share"),
                "XDG_CACHE_HOME": str(home / ".cache"), "XDG_STATE_HOME": str(home / ".local/state"),
                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CODEX_TELEMETRY_DISABLED": "1"}
-        for key in ("WINGTHING_PREVIEW_DIR", "WT_MCP_CLIENT", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+        for key in ("WINGTHING_PREVIEW_DIR", "WT_MCP_CLIENT", "WT_MCP_NO_AUTOSTART", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
                     "CODEX_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
             env.pop(key, None)
         with (root / "wing.log").open("w+") as log:
@@ -169,6 +242,8 @@ def main():
                     time.sleep(0.05)
                 if args.check == "install":
                     install(args.binary, env)
+                elif args.check in {"codex-smoke", "codex-smoke-base"}:
+                    codex_smoke(args.binary, env, base=args.check == "codex-smoke-base")
                 else:
                     default = profile(args.binary, env, "default")
                     full = profile(args.binary, env, "full")
