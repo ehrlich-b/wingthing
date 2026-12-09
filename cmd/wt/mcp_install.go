@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -61,6 +62,11 @@ func installMCPCmd() *cobra.Command {
 			if err := registration.Run(); err != nil {
 				return fmt.Errorf("register Wingthing with %s: %w", provider, err)
 			}
+			if provider == "codex" {
+				if err := smokeCodexRegistration(cmd.Context(), executable, serverArgs, dir); err != nil {
+					return fmt.Errorf("MCP smoke failed after registering with codex: %w", err)
+				}
+			}
 			smokeArgs := append(append([]string(nil), serverArgs...), "--no-autostart")
 			if err := smokeMCPStdio(cmd.Context(), executable, smokeArgs, stateEnv, cmd.ErrOrStderr()); err != nil {
 				return fmt.Errorf("MCP smoke failed after registering with %s: %w", provider, err)
@@ -76,6 +82,41 @@ func installMCPCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print the registration command without making changes")
 	return cmd
+}
+
+// Codex merges trusted project configuration over its user registration. Verify
+// the effective server before smoking the same command with autostart disabled.
+func smokeCodexRegistration(ctx context.Context, executable string, args []string, stateDir string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	output, err := exec.CommandContext(ctx, "codex", "mcp", "get", "wingthing", "--json").Output()
+	if err != nil {
+		return fmt.Errorf("codex mcp get wingthing: %w", err)
+	}
+	var server struct {
+		Name      string `json:"name"`
+		Enabled   bool   `json:"enabled"`
+		Transport struct {
+			Type    string            `json:"type"`
+			Command string            `json:"command"`
+			Args    []string          `json:"args"`
+			Env     map[string]string `json:"env"`
+			EnvVars []string          `json:"env_vars"`
+			CWD     *string           `json:"cwd"`
+		} `json:"transport"`
+		EnabledTools  []string `json:"enabled_tools"`
+		DisabledTools []string `json:"disabled_tools"`
+	}
+	if err := json.Unmarshal(output, &server); err != nil {
+		return fmt.Errorf("decode codex mcp get wingthing: %w", err)
+	}
+	t := server.Transport
+	if server.Name != "wingthing" || !server.Enabled || t.Type != "stdio" || t.Command != executable ||
+		!reflect.DeepEqual(t.Args, args) || !reflect.DeepEqual(t.Env, map[string]string{"WINGTHING_DIR": stateDir}) ||
+		len(t.EnvVars) != 0 || t.CWD != nil || server.EnabledTools != nil || len(server.DisabledTools) != 0 {
+		return fmt.Errorf("Codex does not resolve to the installed Wingthing server in this directory; check project configuration")
+	}
+	return nil
 }
 
 // Claude may prefer a project-local server over the newly registered user server.

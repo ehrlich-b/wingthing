@@ -107,6 +107,19 @@ def install(binary, env):
     assert "Scope: Local config" in shadow.stderr and "Failed to connect" in shadow.stderr, shadow.stderr
     print(f"claude shadowed by local server: exit {shadow.returncode}, {shadow.stderr.strip()}")
 
+    # A trusted Codex project can override individual fields of the user server.
+    codex_project = Path(env["HOME"]) / "codex-shadow-project"
+    (codex_project / ".codex").mkdir(parents=True)
+    (codex_project / ".codex" / "config.toml").write_text(
+        '[mcp_servers.wingthing]\ncommand = "/bin/false"\n')
+    with (Path(env["CODEX_HOME"]) / "config.toml").open("a") as config:
+        config.write(f'\n[projects.{json.dumps(str(codex_project))}]\ntrust_level = "trusted"\n')
+    shadow = subprocess.run([binary, "mcp", "install", "codex"], cwd=codex_project, env=env,
+                            capture_output=True, text=True, timeout=45)
+    assert shadow.returncode != 0 and "Codex does not resolve to the installed Wingthing server" in shadow.stderr, shadow
+    assert "MCP smoke passed" not in shadow.stdout, shadow
+    print(f"codex shadowed by trusted project: exit {shadow.returncode}, {shadow.stderr.strip()}")
+
     unavailable = {**env, "WINGTHING_DIR": str(Path(env["WINGTHING_DIR"]) / "absent")}
     smoke_failure = subprocess.run([binary, "mcp", "install", "codex"], env=unavailable,
                                    cwd=env["HOME"], capture_output=True, text=True, timeout=30)
