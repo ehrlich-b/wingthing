@@ -1,17 +1,25 @@
 package egg
 
 import (
+	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/vt"
+	"github.com/creack/pty"
+	pb "github.com/ehrlich-b/wingthing/internal/egg/pb"
+	"golang.org/x/term"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func closeTerminalForTest(t *testing.T, closer io.Closer) {
@@ -867,5 +875,243 @@ func TestVTermSurvivesTerminalQueries(t *testing.T) {
 	}
 	if !strings.Contains(string(v.Snapshot()), "after queries") {
 		t.Fatal("output after the queries is missing from the snapshot")
+	}
+}
+
+type slowViewerStream struct {
+	pb.Egg_SessionServer
+	ctx      context.Context
+	id       string
+	gateAt   int
+	sends    int
+	entered  chan struct{}
+	gateDone chan struct{}
+	release  chan struct{}
+	output   chan []byte
+}
+
+func (s *slowViewerStream) Context() context.Context { return s.ctx }
+
+func (s *slowViewerStream) Recv() (*pb.SessionMsg, error) {
+	if s.id != "" {
+		id := s.id
+		s.id = ""
+		return &pb.SessionMsg{
+			SessionId: id,
+			Payload:   &pb.SessionMsg_Attach{Attach: true},
+			AttachOptions: &pb.AttachOptions{
+				ReadOnly: true, NativeTerminal: true,
+			},
+		}, nil
+	}
+	<-s.ctx.Done()
+	return nil, s.ctx.Err()
+}
+
+func (s *slowViewerStream) Send(msg *pb.SessionMsg) error {
+	s.sends++
+	if s.sends == s.gateAt {
+		close(s.entered)
+		defer close(s.gateDone)
+		select {
+		case <-s.release:
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		}
+	}
+	select {
+	case s.output <- msg.GetOutput():
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+}
+
+func consumeViewerBytes(ctx context.Context, output <-chan []byte, want []byte) error {
+	for len(want) > 0 {
+		select {
+		case chunk := <-output:
+			if !bytes.HasPrefix(want, chunk) {
+				return fmt.Errorf("out-of-order output: got %q, want prefix of %q", chunk[:min(24, len(chunk))], want[:min(24, len(want))])
+			}
+			want = want[len(chunk):]
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestSlowViewerReleasesPTY(t *testing.T) {
+	t.Run("live", func(t *testing.T) { testSlowViewer(t, false, false) })
+	t.Run("snapshot", func(t *testing.T) { testSlowViewer(t, true, false) })
+	t.Run("resumes", func(t *testing.T) { testSlowViewer(t, false, true) })
+}
+
+func testSlowViewer(t *testing.T, gateSnapshot, resume bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	master, slave, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := term.MakeRaw(int(slave.Fd())); err != nil {
+		_ = slave.Close()
+		_ = master.Close()
+		t.Fatal(err)
+	}
+	replay := newReplayBuffer("")
+	replay.cursorGrace = 250 * time.Millisecond
+	snapshot := []byte("initial snapshot")
+	replay.Write(snapshot)
+	sess := &Session{ID: "viewer-test", ptmx: master, replay: replay, done: make(chan struct{}), vtermCh: make(chan vtermMsg, 1), StartedAt: time.Now()}
+	server := &Server{session: sess}
+	var workers sync.WaitGroup
+	workers.Go(func() { server.readPTY(sess) })
+	workers.Go(func() {
+		for {
+			select {
+			case <-sess.vtermCh:
+			case <-sess.done:
+				return
+			}
+		}
+	})
+	release := make(chan struct{})
+	releaseGate := sync.OnceFunc(func() { close(release) })
+	defer func() {
+		cancel()
+		releaseGate()
+		close(sess.done)
+		_ = slave.Close()
+		_ = master.Close()
+		workers.Wait()
+	}()
+	attach := func(gateAt int) (*slowViewerStream, <-chan error) {
+		streamCtx, stop := context.WithCancel(ctx)
+		stream := &slowViewerStream{
+			ctx: streamCtx, id: sess.ID, gateAt: gateAt, entered: make(chan struct{}), gateDone: make(chan struct{}),
+			release: release, output: make(chan []byte, 1),
+		}
+		result := make(chan error, 1)
+		workers.Go(func() {
+			defer stop()
+			result <- server.Session(stream)
+		})
+		return stream, result
+	}
+	fast, _ := attach(0)
+	gateAt := 2
+	if gateSnapshot {
+		gateAt = 1
+	}
+	slow, slowResult := attach(gateAt)
+	if err := consumeViewerBytes(ctx, fast.output, snapshot); err != nil {
+		t.Fatalf("healthy initial snapshot: %v", err)
+	}
+	if !gateSnapshot {
+		if err := consumeViewerBytes(ctx, slow.output, snapshot); err != nil {
+			t.Fatalf("slow initial snapshot: %v", err)
+		}
+	}
+	waitForGate := func() {
+		select {
+		case <-slow.entered:
+		case <-ctx.Done():
+			t.Fatal("slow viewer did not enter gated Send")
+		}
+	}
+	if gateSnapshot {
+		waitForGate()
+	}
+	prefix := []byte(">")
+	writeTerminalForTest(t, slave, prefix)
+	if err := consumeViewerBytes(ctx, fast.output, prefix); err != nil {
+		t.Fatalf("healthy prefix: %v", err)
+	}
+	heldOffset := len(snapshot)
+	if !gateSnapshot {
+		waitForGate()
+		heldOffset += len(prefix)
+	}
+
+	const blockSize = 4096
+	burst := make([]byte, 0, maxReplaySize+2*blockSize)
+	for i := range maxReplaySize/blockSize + 2 {
+		burst = append(burst, bytes.Repeat([]byte(fmt.Sprintf("%08d", i)), blockSize/8)...)
+	}
+	marker := []byte("end of PTY output")
+	produced := make(chan error, 1)
+	workers.Go(func() {
+		writeAndAcknowledge := func(data []byte) error {
+			if _, err := slave.Write(data); err != nil {
+				return err
+			}
+			return consumeViewerBytes(ctx, fast.output, data)
+		}
+		for block := range slices.Chunk(burst, blockSize) {
+			if err := writeAndAcknowledge(block); err != nil {
+				produced <- err
+				return
+			}
+		}
+		produced <- writeAndAcknowledge(marker)
+	})
+
+	// Written includes the pending append and Position only includes bytes
+	// committed to replay. Their difference proves the reader hit backpressure.
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		replay.mu.Lock()
+		written, position := replay.written, replay.trimmed+int64(len(replay.buf))
+		replay.mu.Unlock()
+		if written > position && written > int64(heldOffset+maxReplaySize) {
+			t.Logf("PTY overflow entered: written=%d replay_end=%d", written, position)
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatal("PTY reader did not enter overflow with the slow Send gated")
+		}
+	}
+
+	if resume {
+		releaseGate()
+		if err := consumeViewerBytes(ctx, slow.output, bytes.Join([][]byte{prefix, burst, marker}, nil)); err != nil {
+			t.Fatalf("viewer that resumed within the grace period missed output: %v", err)
+		}
+	}
+
+	select {
+	case err := <-produced:
+		if err != nil {
+			t.Fatalf("healthy viewer missed the marker with the slow Send gated: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("healthy viewer missed the marker with the slow Send gated")
+	}
+
+	if resume {
+		if got := replay.Stats().Readers; got != 2 {
+			t.Fatalf("readers after recovering within the grace period = %d, want 2", got)
+		}
+		return
+	}
+	select {
+	case err := <-slowResult:
+		if status.Code(err) != codes.DataLoss || !strings.Contains(err.Error(), "terminal output gap") {
+			t.Fatalf("slow viewer RPC returned %v, want an explicit output gap", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("slow viewer RPC did not return an output gap")
+	}
+	select {
+	case <-slow.gateDone:
+	case <-ctx.Done():
+		t.Fatal("slow Send did not exit on RPC cancellation")
 	}
 }

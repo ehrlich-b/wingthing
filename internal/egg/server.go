@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,7 +37,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const maxReplaySize = 2 * 1024 * 1024 // 2MB replay buffer — trim at safe cut points
+const (
+	maxReplaySize     = 2 * 1024 * 1024 // 2 MiB replay buffer — trim at safe cut points
+	replayCursorGrace = time.Second
+)
+
+var errReplayGap = status.Error(codes.DataLoss, "terminal output gap: viewer fell behind; attach again")
 
 // Terminal escape sequences used as safe cut points for buffer trimming.
 var (
@@ -156,10 +162,11 @@ type RunConfig struct {
 
 // replayBuffer is an append-only (bounded) log of PTY output.
 // Readers use cursor-based reads (ReadAfter) instead of subscriber channels,
-// guaranteeing every byte arrives in exact PTY order with no drops.
+// so attached viewers see every byte in order until they disconnect or fall behind.
 // readerCursor tracks an active reader's position in the buffer.
 type readerCursor struct {
 	offset int64
+	gap    chan struct{} // closed when a writer must trim unread bytes
 }
 
 type replayBuffer struct {
@@ -170,6 +177,7 @@ type replayBuffer struct {
 	notify       chan struct{} // closed+replaced on Write to wake readers
 	advanced     chan struct{} // closed+replaced when a reader advances (unblocks writer)
 	readers      []*readerCursor
+	cursorGrace  time.Duration
 	trimPreamble []byte // snapshot-only preamble after raw buffer trim
 	cursorRow    int    // last known absolute cursor row (1-based)
 	cursorCol    int    // last known absolute cursor col (1-based)
@@ -199,6 +207,7 @@ func newReplayBuffer(agent string) *replayBuffer {
 		buf:          make([]byte, 0, 64*1024),
 		notify:       make(chan struct{}),
 		advanced:     make(chan struct{}),
+		cursorGrace:  replayCursorGrace,
 		trimPreamble: agentPreamble(agent),
 	}
 }
@@ -208,7 +217,7 @@ func newReplayBuffer(agent string) *replayBuffer {
 func (r *replayBuffer) Register(offset int64) *readerCursor {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c := &readerCursor{offset: offset}
+	c := &readerCursor{offset: offset, gap: make(chan struct{})}
 	r.readers = append(r.readers, c)
 	return c
 }
@@ -218,7 +227,7 @@ func (r *replayBuffer) Unregister(c *readerCursor) {
 	r.mu.Lock()
 	for i, rc := range r.readers {
 		if rc == c {
-			r.readers = append(r.readers[:i], r.readers[i+1:]...)
+			r.readers = slices.Delete(r.readers, i, i+1)
 			break
 		}
 	}
@@ -229,84 +238,60 @@ func (r *replayBuffer) Unregister(c *readerCursor) {
 	close(ch)
 }
 
-// Write appends PTY data. If the buffer is full and a reader is behind,
-// blocks until the reader catches up (backpressure on the terminal).
-// When no reader is attached, trims from front as a ring buffer.
+// Write appends PTY data. If a safe cut would overtake a reader, give
+// readers time to advance before retiring the ones that still block the cut.
 func (r *replayBuffer) Write(p []byte) {
-	counted := false
+	var deadline time.Time
+	var timer *time.Timer
+	r.mu.Lock()
+	trackCursorPos(p, &r.cursorRow, &r.cursorCol)
+	r.written += int64(len(p))
 	for {
-		r.mu.Lock()
-		// Backpressure can retry this append after a reader advances. Account for
-		// and interpret the PTY write only once, even when the buffer retry loops.
-		if !counted {
-			trackCursorPos(p, &r.cursorRow, &r.cursorCol)
-			r.written += int64(len(p))
-			counted = true
-		}
 		r.buf = append(r.buf, p...)
-
-		if len(r.buf) <= maxReplaySize {
-			r.modes.write(p)
-			// Under limit — just wake readers and return.
-			ch := r.notify
-			r.notify = make(chan struct{})
-			r.mu.Unlock()
-			close(ch)
-			return
+		cut := 0
+		if excess := len(r.buf) - maxReplaySize; excess > 0 {
+			cut = findSafeCut(r.buf, excess)
 		}
-
-		excess := len(r.buf) - maxReplaySize
-
-		// Find a safe cut point near the excess boundary.
-		// Search forward from the excess offset for the nearest frame boundary.
-		cut := findSafeCut(r.buf, excess)
-
-		// Canonical offsets count provider bytes only. Reconnect preambles
-		// belong to the snapshot, never to the raw replay buffer.
-
-		if len(r.readers) == 0 {
-			// No readers — trim freely at the safe cut point.
-			r.buf = append(r.buf[:0], r.buf[cut:]...)
-			r.trimmed += int64(cut)
-			r.modes.write(p)
-			ch := r.notify
-			r.notify = make(chan struct{})
-			r.mu.Unlock()
-			close(ch)
-			return
-		}
-
-		// Find slowest reader.
-		minOff := r.readers[0].offset
-		for _, rc := range r.readers[1:] {
-			if rc.offset < minOff {
-				minOff = rc.offset
+		cutOffset := r.trimmed + int64(cut)
+		blocksTrim := func(c *readerCursor) bool { return cutOffset > c.offset }
+		if cut > 0 && slices.ContainsFunc(r.readers, blocksTrim) {
+			if deadline.IsZero() {
+				deadline = time.Now().Add(r.cursorGrace)
+				timer = time.NewTimer(time.Until(deadline))
+				defer timer.Stop()
 			}
+			if time.Now().Before(deadline) {
+				// Only publish the append after it can be retained.
+				r.buf = r.buf[:len(r.buf)-len(p)]
+				advanced, notify := r.advanced, r.notify
+				r.notify = make(chan struct{})
+				r.mu.Unlock()
+				close(notify)
+				select {
+				case <-advanced:
+				case <-timer.C:
+				}
+				r.mu.Lock()
+				continue
+			}
+			r.readers = slices.DeleteFunc(r.readers, func(c *readerCursor) bool {
+				if !blocksTrim(c) {
+					return false
+				}
+				close(c.gap)
+				return true
+			})
 		}
-
-		canTrim := int(minOff - r.trimmed)
-		if canTrim >= cut {
-			// Slowest reader is ahead of our safe cut — trim and go.
+		if cut > 0 {
 			r.buf = append(r.buf[:0], r.buf[cut:]...)
-			r.trimmed += int64(cut)
-			r.modes.write(p)
-			ch := r.notify
-			r.notify = make(chan struct{})
-			r.mu.Unlock()
-			close(ch)
-			return
+			r.trimmed = cutOffset
 		}
-
-		// Reader is behind — can't trim enough. Undo append, wait for reader to advance.
-		r.buf = r.buf[:len(r.buf)-len(p)]
-		waitCh := r.advanced
-		// Still wake readers so they can consume and advance.
-		ch := r.notify
+		r.modes.write(p)
+		notify := r.notify
 		r.notify = make(chan struct{})
 		r.mu.Unlock()
-		close(ch)
-
-		<-waitCh // block until a reader advances or disconnects
+		close(notify)
+		return
 	}
 }
 
@@ -340,9 +325,15 @@ func (r *replayBuffer) WritePosition() int64 {
 }
 
 // ReadAfter returns data after the cursor's current offset and advances the cursor.
-// If no new data, returns nil data and a wait channel for use in select.
+// With no new data, returns a wait channel. A retired cursor returns neither.
 func (r *replayBuffer) ReadAfter(c *readerCursor) (data []byte, wait <-chan struct{}) {
 	r.mu.Lock()
+	select {
+	case <-c.gap:
+		r.mu.Unlock()
+		return nil, nil
+	default:
+	}
 	relOff := c.offset - r.trimmed
 	if relOff < 0 {
 		relOff = 0
@@ -1842,10 +1833,13 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 			return err
 		}
 	}
-	// Retain the raw buffer during snapshot/fence acquisition and transmission.
-	// Registering only after Send would let unattached output trim the gap.
+	// Pin replay during snapshot acquisition. Once the snapshot is copied,
+	// advance the cursor to its end before sending it.
 	cursor := sess.replay.Register(0)
 	defer sess.replay.Unregister(cursor)
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	var snapshot []byte
 	var startOffset int64
 	native := msg.AttachOptions.GetNativeTerminal()
 	var browser browserPresentation
@@ -1858,7 +1852,6 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 
 	if msg.GetAttach() {
 		// Full replay as first message, then cursor starts after snapshot.
-		var snapshot []byte
 		if sess.useVTE && sess.vterm != nil {
 			fenceCh := make(chan vtermFenceResult, 1)
 			select {
@@ -1870,12 +1863,20 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 					if snapshot == nil {
 						snapshot, startOffset = sess.replay.AttachmentSnapshot()
 					}
+				case <-cursor.gap:
+					return errReplayGap
+				case <-ctx.Done():
+					return ctx.Err()
 				case <-sess.done:
 					snapshot, startOffset = sess.replay.AttachmentSnapshot()
 				case <-time.After(5 * time.Second):
 					log.Printf("egg: vterm fence timeout, falling back to replay")
 					snapshot, startOffset = sess.replay.AttachmentSnapshot()
 				}
+			case <-cursor.gap:
+				return errReplayGap
+			case <-ctx.Done():
+				return ctx.Err()
 			case <-sess.done:
 				snapshot, startOffset = sess.replay.AttachmentSnapshot()
 			case <-time.After(5 * time.Second):
@@ -1885,16 +1886,9 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 		} else {
 			snapshot, startOffset = sess.replay.AttachmentSnapshot()
 		}
-		if err := stream.Send(&pb.SessionMsg{
-			SessionId:      sessionID,
-			AttachmentInfo: s.inputLease.info(attachment),
-			Payload:        &pb.SessionMsg_Output{Output: present(snapshot)},
-		}); err != nil {
-			return err
-		}
 	} else {
 		// Non-attach (initial session): start cursor at current position.
-		_, startOffset = sess.replay.Snapshot()
+		startOffset = sess.replay.WritePosition()
 	}
 
 	sess.replay.mu.Lock()
@@ -1904,8 +1898,29 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 	sess.replay.mu.Unlock()
 	close(advanced)
 
-	// Output goroutine: cursor-based reads from the replay buffer.
-	// Every byte arrives in exact PTY order — no channel, no drops.
+	if msg.GetAttach() {
+		first := &pb.SessionMsg{
+			SessionId:      sessionID,
+			AttachmentInfo: s.inputLease.info(attachment),
+			Payload:        &pb.SessionMsg_Output{Output: present(snapshot)},
+		}
+		// The initial send must finish before live output or input handling.
+		// Returning a gap status closes the RPC even when Send is blocked.
+		sent := make(chan error, 1)
+		go func() { sent <- stream.Send(first) }()
+		select {
+		case err := <-sent:
+			if err != nil {
+				return err
+			}
+		case <-cursor.gap:
+			return errReplayGap
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	// Output goroutine: deliver cursor reads in PTY order.
 	go func() {
 		for {
 			data, wait := sess.replay.ReadAfter(cursor)
@@ -1946,7 +1961,9 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 					Payload:   &pb.SessionMsg_ExitCode{ExitCode: int32(code)},
 				})
 				return
-			case <-stream.Context().Done():
+			case <-cursor.gap:
+				return
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -1964,7 +1981,7 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 			message, err := stream.Recv()
 			select {
 			case incomingCh <- incoming{message, err}:
-			case <-stream.Context().Done():
+			case <-ctx.Done():
 				return
 			}
 			if err != nil {
@@ -1984,8 +2001,10 @@ func (s *Server) Session(stream pb.Egg_SessionServer) error {
 			msg, err = item.message, item.err
 		case <-revoked:
 			return status.Error(codes.Aborted, "terminal attachment taken over; attach again to request control")
-		case <-stream.Context().Done():
-			return stream.Context().Err()
+		case <-cursor.gap:
+			return errReplayGap
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		if err != nil {
 			if err == io.EOF {
