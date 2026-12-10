@@ -334,10 +334,27 @@ func wingStopCmd() *cobra.Command {
 }
 
 func wingStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonOutput bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Check wing daemon status",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOutput {
+				pid, status, err := daemonctl.InspectWingStatus()
+				if err != nil && !errors.Is(err, daemonctl.ErrNoDaemonRunning) {
+					return fmt.Errorf("inspect daemon state: %w", err)
+				}
+				result := struct {
+					Running bool   `json:"running"`
+					PID     int    `json:"pid,omitempty"`
+					State   string `json:"state,omitempty"`
+				}{Running: pid > 0, PID: pid}
+				if status != nil {
+					result.State = status.State
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			}
+
 			pid, err := daemonctl.ReadPid()
 			if err != nil {
 				if errors.Is(err, daemonctl.ErrNoDaemonRunning) {
@@ -413,6 +430,8 @@ func wingStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print local daemon status as JSON")
+	return cmd
 }
 
 // resolveEmail calls the relay API to look up a user by email. Returns (userID, displayName, error).
