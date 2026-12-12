@@ -112,6 +112,10 @@ func (s *state) attentionFor(r row) string {
 	if r.machine == "local" && r.Agent == "claude" && len(r.Permissions) > 0 && len(s.pendingPermissions(r)) > 0 {
 		return "blocked"
 	}
+	// A screen prompt is a useful guess, not a native request or a bell event.
+	if r.StateSource == "terminal_prompt" && r.State == "needs_input" {
+		return "prompt"
+	}
 	// Older compatible inventories omit the additive lifecycle fields. Their
 	// blocked/failed status remains useful visual evidence, but supplies no
 	// cursor for a bell or a completion inference.

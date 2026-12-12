@@ -99,9 +99,17 @@ var ansiRoles = []string{"0", "0;2", "0", "0;32", "0;33", "0;31", "0;2", "0;1", 
 var extendedRoles = []string{"0", "0;38;5;244", "0;38;5;67", "0;38;5;65", "0;38;5;136", "0;38;5;131", "0;38;5;244", "0;1;38;5;67", "0;38;5;136"}
 
 func stateLabel(r row) (string, tone) {
-	switch r.Status {
+	switch r.attention {
+	case "prompt":
+		return "? Prompt", warning
 	case "blocked":
 		return "! Needs you", warning
+	case "failed":
+		return "x Failed", failure
+	}
+	switch r.Status {
+	case "blocked":
+		return "? Unknown", secondary
 	case "working":
 		return "* Working", plain
 	case "idle":

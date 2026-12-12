@@ -461,7 +461,7 @@ func render(s *state, width, height int, now time.Time) string {
 				}
 				continue
 			}
-			if r.attention == "blocked" {
+			if needsAnswer(r.attention) {
 				blocked++
 			}
 			if r.attention == "unread" {
@@ -1101,7 +1101,9 @@ func overlayLines(s *state, now time.Time) []string {
 		lines = append(lines, "", routeCause(m.err), "Esc, then R to reconnect.")
 	} else {
 		// ASKING already says the agent is waiting; RECENT needs the rows.
-		if r.Status == "blocked" {
+		if r.attention == "prompt" {
+			lines = append(lines, "", "POSSIBLE PROMPT", "The terminal may be waiting for input.", "Enter opens the session to see.")
+		} else if r.attention == "blocked" {
 			if p, ok := s.livePermission(r); ok {
 				lines = append(lines, "", "WILL RUN", fmt.Sprint(p.Arguments["command"]), permissionWhere(p), "", s.permissionKeys(r))
 			} else {

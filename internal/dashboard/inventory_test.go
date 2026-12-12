@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,5 +301,37 @@ func TestDashboardRegistryCancelsPendingTargetsAndPreservesPicker(t *testing.T) 
 	inv.reload(s, map[string]config.Remote{}, nil)
 	if s.picker != 0 {
 		t.Fatal("removed picker selection not reset")
+	}
+}
+
+func TestNavigationLatencyDuringStalledRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	inv := newInventory(func(ctx context.Context, name string) ([]eggclient.LocalSession, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	s := fixture()
+	delete(s.machines, "local")
+	inv.refresh(ctx, s)
+	<-started
+	samples := make([]time.Duration, 1000)
+	for i := range samples {
+		start := time.Now()
+		if i%2 == 0 {
+			s.handle("j")
+		} else {
+			s.handle("k")
+		}
+		samples[i] = time.Since(start)
+	}
+	cancel()
+	inv.workers.Wait()
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	p95 := samples[949]
+	t.Logf("1000 navigation events with stalled remote: p95=%s", p95)
+	if p95 >= 50*time.Millisecond {
+		t.Fatalf("navigation p95 %s exceeds 50ms", p95)
 	}
 }

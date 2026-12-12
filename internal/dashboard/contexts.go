@@ -73,7 +73,7 @@ func (s *state) contextNeedsYou(context string) int {
 			continue
 		}
 		for _, session := range machine.sessions {
-			if s.sessionRow(name, session).attention == "blocked" {
+			if needsAnswer(s.sessionRow(name, session).attention) {
 				count++
 			}
 		}

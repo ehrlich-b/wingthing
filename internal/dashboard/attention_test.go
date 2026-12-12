@@ -195,3 +195,43 @@ func TestAttentionOptionalMetadataPreservesLegacyBlocked(t *testing.T) {
 		t.Fatal("legacy status inferred a native completion")
 	}
 }
+
+func TestTerminalPromptAttentionFilterAndNativeBell(t *testing.T) {
+	s := &state{machines: map[string]machine{"local": {}}, localContext: "work", bell: true}
+	native := attentionSession("working", 1, 0)
+	attentionApply(s, "local", native)
+	prompt := native
+	prompt.Status, prompt.State, prompt.StateSource = "blocked", "needs_input", "terminal_prompt"
+	attentionApply(s, "local", prompt)
+	drive(s, "!")
+	rows := s.rows()
+	if len(rows) != 1 || rows[0].attention != "prompt" || s.contextNeedsYou("work") != 1 {
+		t.Fatalf("prompt filter/count: %#v count=%d", rows, s.contextNeedsYou("work"))
+	}
+	if label, _ := stateLabel(rows[0]); label != "? Prompt" {
+		t.Fatalf("prompt label %q", label)
+	}
+	if s.takeBells() != "" {
+		t.Fatal("screen guess rang")
+	}
+	actions, _ := drive(s, "v")
+	if len(actions) != 1 || !actions[0].attach || !actions[0].readOnly || actions[0].row.ID != prompt.ID {
+		t.Fatalf("view action: %#v", actions)
+	}
+	native = attentionSession("needs_input", 2, 0)
+	attentionApply(s, "local", native)
+	if s.takeBells() != "\a" || s.rows()[0].attention != "blocked" {
+		t.Fatal("native question did not ring once")
+	}
+	attentionApply(s, "local", native)
+	attentionApply(s, "local", attentionSession("needs_input", 1, 0))
+	if s.takeBells() != "" {
+		t.Fatal("duplicate or stale cursor rang")
+	}
+	pin := session("pin", "pin", "/work", "idle")
+	pin.Pinned = true
+	newInventory(nil).apply(s, inventoryResult{name: "local", sessions: []eggclient.LocalSession{native, pin}, updated: time.Now()})
+	if len(s.rows()) != 2 || s.contextNeedsYou("work") != 1 {
+		t.Fatal("non-actionable pin hidden or counted")
+	}
+}
