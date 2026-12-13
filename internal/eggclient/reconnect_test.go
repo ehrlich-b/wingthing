@@ -658,3 +658,31 @@ func TestRemoteReconnectTruncatedSSHFrame(t *testing.T) {
 	}
 	t.Log("truncated SSH transport recovered in two attempts with the same session ID, current screen, and post-recovery input")
 }
+
+func TestRemoteReconnectRejectsWrongFirstID(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested string
+		pinned          bool
+	}{
+		{"qualified runtime ID", "0123456789abcdef", false},
+		{"selected legacy ID", "selected-session", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := &attachTestStream{messages: []*pb.SessionMsg{{SessionId: "fedcba9876543210", Payload: &pb.SessionMsg_Output{Output: []byte("wrong")}}}}
+			var requestedExact bool
+			_, err := attachReconnectingIO(t.Context(), tc.requested, strings.NewReader("must-not-send"), io.Discard, io.Discard, egg.AttachOptions{}, func(_ context.Context, id string, exact bool, _ egg.AttachOptions) (SessionStream, error) {
+				if id != tc.requested {
+					t.Fatalf("requested %q", id)
+				}
+				requestedExact = exact
+				return stream, nil
+			}, reconnectWait, tc.pinned)
+			if !requestedExact || err == nil || !strings.Contains(err.Error(), "different session ID") {
+				t.Fatalf("exact=%t error=%v", requestedExact, err)
+			}
+			if len(stream.sent) != 0 {
+				t.Fatalf("sent input to wrong session: %v", stream.sent)
+			}
+		})
+	}
+}

@@ -136,7 +136,7 @@ func attachCmd() *cobra.Command {
 					return err
 				}
 				streams := remotepkg.Streams(cmd.Context())
-				detached, err := eggclient.AttachRemoteIO(cmd.Context(), remote, remoteSession, streams.In, streams.Out, cmd.ErrOrStderr(), egg.AttachOptions{ReadOnly: readOnlyFlag, Takeover: takeoverFlag}, sshcontrol.Transport{SSHPath: streams.SSHPath})
+				detached, err := eggclient.AttachRemoteIO(cmd.Context(), remote, remoteSession, streams.In, streams.Out, cmd.ErrOrStderr(), egg.AttachOptions{ReadOnly: readOnlyFlag, Takeover: takeoverFlag}, sshcontrol.Transport{SSHPath: streams.SSHPath}, pinnedProfile)
 				if detached {
 					fmt.Fprintf(cmd.ErrOrStderr(), "\r\n[detached from %s:%s]\r\n", remoteName, remoteSession)
 				}
