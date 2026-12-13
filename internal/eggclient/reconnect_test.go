@@ -83,6 +83,7 @@ type reconnectProvider struct {
 	exit      atomic.Int32
 	ids       []string
 	takeovers []bool
+	readOnly  []bool
 }
 
 func (p *reconnectProvider) exchange(line string) (string, error) {
@@ -131,6 +132,7 @@ func reconnectFixtureWithHandshake(t *testing.T, handshake func(bool)) (*testssh
 		p.mu.Lock()
 		p.ids = append(p.ids, a.Session)
 		p.takeovers = append(p.takeovers, a.Takeover)
+		p.readOnly = append(p.readOnly, a.ReadOnly)
 		p.mu.Unlock()
 		return controlsocket.Welcome{}, func(ctx context.Context, stream *controlsocket.SessionStream) error {
 			id := "full-session-id"
@@ -187,6 +189,10 @@ func reconnectFixtureWithHandshake(t *testing.T, handshake func(bool)) (*testssh
 	return h, config.Remote{SSHTarget: "fixture-peer", WingthingDir: dir, WingID: meta.WingID, ControlSocket: meta.ControlSocket, ControlVersion: meta.Version}, p
 }
 func reconnectStart(t *testing.T, h *testssh.Harness, remote config.Remote, clock reconnectClock) (*os.File, chan string, chan string, chan attachResult) {
+	return reconnectStartWithOptions(t, h, remote, clock, egg.AttachOptions{Takeover: true})
+}
+
+func reconnectStartWithOptions(t *testing.T, h *testssh.Harness, remote config.Remote, clock reconnectClock, opts egg.AttachOptions) (*os.File, chan string, chan string, chan attachResult) {
 	t.Helper()
 	input, writer, err := os.Pipe()
 	if err != nil {
@@ -196,10 +202,44 @@ func reconnectStart(t *testing.T, h *testssh.Harness, remote config.Remote, cloc
 	screen, diagnostic := make(chan string, 128), make(chan string, 128)
 	done := make(chan attachResult, 1)
 	go func() {
-		detached, err := attachRemoteIO(t.Context(), remote, "friendly", input, reconnectEvents{screen}, reconnectEvents{diagnostic}, egg.AttachOptions{Takeover: true}, sshcontrol.Transport{SSHPath: h.SSHPath, SocketDir: h.Root}, clock.wait)
+		detached, err := attachRemoteIO(t.Context(), remote, "friendly", input, reconnectEvents{screen}, reconnectEvents{diagnostic}, opts, sshcontrol.Transport{SSHPath: h.SSHPath, SocketDir: h.Root}, clock.wait)
 		done <- attachResult{detached: detached, err: err}
 	}()
 	return writer, screen, diagnostic, done
+}
+
+func TestRemoteReconnectReadOnly(t *testing.T) {
+	h, remote, provider := reconnectFixture(t)
+	clock := reconnectClock{ticks: make(chan reconnectTick, 8)}
+	writer, screen, diagnostic, done := reconnectStartWithOptions(t, h, remote, clock, egg.AttachOptions{ReadOnly: true})
+	forward := <-h.Started
+	reconnectEvent(t, screen, "current screen")
+	pid := provider.process.Process.Pid
+	forward.Drop()
+	tick := <-clock.ticks
+	reconnectEvent(t, diagnostic, "connection lost")
+	close(tick.release)
+	<-h.Started
+	reconnectEvent(t, screen, "current screen")
+	if _, err := writer.Write([]byte{2, 'q'}); err != nil {
+		t.Fatal(err)
+	}
+	if result := <-done; result.err != nil || !result.detached {
+		t.Fatalf("detach after read-only reconnect: %+v", result)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	if !reflect.DeepEqual(provider.ids, []string{"friendly", "full-session-id"}) ||
+		!reflect.DeepEqual(provider.readOnly, []bool{true, true}) ||
+		!reflect.DeepEqual(provider.takeovers, []bool{false, false}) {
+		t.Fatalf("read-only reconnect changed attachment: ids=%v readOnly=%v takeovers=%v", provider.ids, provider.readOnly, provider.takeovers)
+	}
+	if len(provider.markers) != 0 || provider.process.Process.Pid != pid {
+		t.Fatalf("offline input or process changed: markers=%v pid=%d", provider.markers, provider.process.Process.Pid)
+	}
+	if reply, err := provider.exchange("still-alive\n"); err != nil || reply != "still-alive\n" {
+		t.Fatalf("provider died: %q %v", reply, err)
+	}
 }
 
 func TestRemoteReconnectHandshakeDrop(t *testing.T) {
