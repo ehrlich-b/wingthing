@@ -21,7 +21,8 @@
 #paper .pp-session .pp-composer { border-top: 1px solid var(--wt-rule); padding-top: 12px; margin: 0; }
 .pp-session .pp-compose-entry textarea { min-width: 0; min-height: 44px; height: 44px; resize: none; }
 .pp-session .pp-compose-entry button { min-height: 44px; }
-.pp-session .pp-delivery, .pp-queue-note { height: 18px; min-height: 18px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--wt-ink-3); }
+.pp-session .pp-delivery, .pp-queue-note { min-height: 18px; font-size: 12px; color: var(--wt-ink-3); overflow-wrap: anywhere; }
+.pp-session .pp-delivery { white-space: normal; }
 .pp-session-screen { position: relative; flex: 1; min-height: 0; overflow: hidden; margin: 12px 0; border: 1px solid var(--wt-rule-2); border-radius: var(--wt-r1); background: var(--wt-bg); }
 .pp-screen-snapshot, .pp-screen-control { position: absolute; inset: 10px; overflow: hidden; }
 #paper .pp-session [hidden] { display: none !important; }

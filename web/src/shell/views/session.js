@@ -45,15 +45,17 @@ function compose(s, state) {
     const ready = !disabled && (!queued || state.key === 'waiting') && snap?.inputReady && !snap?.pending;
     const editable = ready || !disabled && state.key === 'working' && !snap?.pending;
     const placeholder = state.key === 'unsupported' ? 'Use the terminal' : 'Message ' + sessionDisplayName(s);
+    const unresolved = snap?.waitingAnswers?.find(a => !a.outcome && a.providerSessionId === snap?.target?.providerSessionId);
+    const checkId = snap?.pending?.request_id || unresolved?.request_id;
     const status = ['control', 'offline', 'locked', 'ended'].includes(state.key) ? state.sentence : snap?.notice || snap?.storageError ? (snap.notice || snap.storageError) : snap?.waitingRemainingMS > 0 ? 'Waiting for an answer · ' + Math.ceil(snap.waitingRemainingMS / 1000) + 's' : snap?.deliveryUnknown ? 'Delivery unknown' : state.key === 'working' ? state.sentence : snap?.pending ? (snap.checking ? 'Sending…' : 'Not confirmed. Check delivery.') : snap?.notice || snap?.storageError || (snap?.waitingRemainingMS > 0 ? 'Waiting for an answer · ' + Math.ceil(snap.waitingRemainingMS / 1000) + 's' : snap?.deliveryUnknown ? 'Delivery unknown' : snap?.deliveryReceipt ? 'Delivered' : '');
 
-    return '<form class="pp-composer" data-composer="' + esc(s.wing_id + '/' + s.id) + '" data-stable>' + '<label class="pp-sr" for="pp-message">' + esc(placeholder) + '</label><div class="pp-compose-entry"><textarea id="pp-message" rows="1" placeholder="' + esc(placeholder) + '"' + (editable ? '' : ' disabled') + '></textarea><button type="submit" class="pp-btn pp-btn-ink"' + (ready && drafts.get(ui.inputKey)?.trim() ? '' : ' disabled') + '>Send</button></div>' + '<div class="pp-delivery" role="status">' + (snap?.sendingUntil > Date.now() ? '<span class="pp-sending">Sending…</span>' : esc(status)) + '</div><div class="pp-queue-note">' + (state.key === 'working' || queued ? "Sends when it's ready" : '') + '</div>' + '<div class="pp-check-delivery"><button type="button" class="pp-btn" data-check-receipt' + (snap?.pending || snap?.deliveryUnknown ? '' : ' disabled style="visibility:hidden"') + '>Check delivery</button></div>' + '</form>';
+    return '<form class="pp-composer" data-composer="' + esc(s.wing_id + '/' + s.id) + '" data-stable>' + '<label class="pp-sr" for="pp-message">' + esc(placeholder) + '</label><div class="pp-compose-entry"><textarea id="pp-message" rows="1" placeholder="' + esc(placeholder) + '"' + (editable ? '' : ' disabled') + '></textarea><button type="submit" class="pp-btn pp-btn-ink"' + (ready && drafts.get(ui.inputKey)?.trim() ? '' : ' disabled') + '>Send</button></div>' + '<div class="pp-delivery" role="status">' + (snap?.sendingUntil > Date.now() ? '<span class="pp-sending">Sending…</span>' : esc(status)) + '</div><div class="pp-queue-note">' + (state.key === 'working' || queued ? "Sends when it's ready" : '') + '</div>' + '<div class="pp-check-delivery"><button type="button" class="pp-btn" data-check-receipt="' + esc(checkId || '') + '"' + (checkId ? '' : ' disabled style="visibility:hidden"') + '>Check delivery</button></div>' + '</form>';
 }
 export function viewSession(route) {
     const s = findSession(route); if (!s) return missing();
     const w = wingOf(s.wing_id), entry = read(s), term = terminal(s), state = presentation(s, w, entry, term);
     const where = machineName(w), control = state.key === 'control', locked = state.key === 'locked', r = request(observedSession(s));
-    const panel = phones.get(s.wing_id + '/' + s.id) || (control || state.key === 'waiting' ? 'terminal' : 'messages');
+    const panel = phones.get(s.wing_id + '/' + s.id) || (control ? 'terminal' : 'messages');
     const hideMessages = ['locked', 'unsupported', 'reading'].includes(state.key);
     const all = lines(s), key = sessionKey(s);
     if (!windows.has(key) && entry.at && all.length) windows.set(key, { first: all[Math.max(0, all.length - 24)].id });

@@ -60,8 +60,9 @@ function frame() {
             if (input) { input.value = ''; updateSessionSearch(); input.focus({ preventScroll: true }); }
             return;
         }
-        if (event.target.closest('[data-check-receipt]')) {
-            if (ui.inputReader && ui.inputSnapshot?.pending && !event.target.disabled) ui.inputReader.checkReceipt(ui.inputSnapshot.pending.request_id);
+        const check = event.target.closest('[data-check-receipt]');
+        if (check) {
+            if (ui.inputReader && check.dataset.checkReceipt && !check.disabled) ui.inputReader.checkReceipt(check.dataset.checkReceipt);
             return;
         }
         if (event.target.closest('[data-more-machines]')) { ui.allMachines = true; render(true); return; }

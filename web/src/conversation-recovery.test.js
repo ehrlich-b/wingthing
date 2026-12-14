@@ -1183,3 +1183,44 @@ for (const agent of ['claude','codex']) test(`${agent} expiry and late delivery 
     assert.equal(h.latest.pending.input,'New work');assert.equal(h.reader.takeDraft(),null);
     releaseNew({receipt:{status:'unconfirmed'}});await sending;h.reader.close();
 });
+
+test('dropped waiting answer checks its original wing and selector after reload without losing a newer draft', async () => {
+    const storage = memoryStorage();
+    const original = { ...mac, wingId: 'first' }, sibling = { ...mac, wingId: 'second' };
+    const calls = [];
+    const respond = (wing, payload) => {
+        calls.push({ wing, payload });
+        if (payload.operation === 'session_prompt') return Promise.reject(new Error('response dropped'));
+        const result = { session: 'sess-1', lifecycle: live({ state: 'needs_input' }) };
+        if (payload.arguments.original_request) {
+            const sel = payload.arguments.original_request;
+            result.receipt = { ...sel, session_id: 'sess-1', status: 'waiting_answer_delivered', transport_enqueued: true };
+        }
+        return Promise.resolve(result);
+    };
+    let h = harness(storage, respond);
+    h.reader.open(original); await h.tick(); await h.reader.send('Yes'); h.reader.close();
+    const record = readExecution(storage, original).record;
+    writeExecution(storage, original, { ...record, draft: 'A newer draft', draftRequestId: '' });
+    h = harness(storage, respond); h.reader.open(sibling); await h.tick();
+    assert.equal(h.latest.waitingAnswers.length, 0); h.reader.close();
+    h = harness(storage, respond); h.reader.open(original); await h.tick();
+    await h.reader.checkReceipt('request-1');
+    assert.equal(calls.filter(c => c.payload.operation === 'session_prompt').length, 1);
+    const receipt = calls.find(c => c.payload.arguments.original_request);
+    assert.equal(receipt.wing, 'first');
+    assert.deepEqual(receipt.payload.arguments.original_request, { request_id: 'request-1', provider_session_id: 'prov-1', answer_to_state_cursor: 5 });
+    assert.equal(readExecution(storage, original).record.draft, 'A newer draft');
+    h.reader.close();
+});
+
+test('session answer controls open the reader and bind delivery to the displayed request', () => {
+    const home = readFileSync(new URL('./shell/views/home.js', import.meta.url), 'utf8');
+    const session = readFileSync(new URL('./shell/views/session.js', import.meta.url), 'utf8');
+    const frame = readFileSync(new URL('./shell/frame.js', import.meta.url), 'utf8');
+    assert.match(home, /href="' \+ sessionHref\(s\) \+ '">Answer<\/a>/);
+    assert.match(session, /control \? 'terminal' : 'messages'/);
+    assert.match(session, />Take over<\/button>/);
+    assert.match(session, /data-check-receipt="' \+ esc\(checkId/);
+    assert.match(frame, /checkReceipt\(check\.dataset\.checkReceipt\)/);
+});
