@@ -344,6 +344,12 @@ async function init() {
             if (!metrics) return;
             var vh = metrics.height;
             appEl.style.height = vh + 'px';
+            var paperEl = document.getElementById('paper');
+            if (paperEl) {
+                paperEl.classList.toggle('keyboard-visible', window.innerWidth <= 760 && window.innerHeight - vh - metrics.top > 150);
+                paperEl.style.height = vh + 'px';
+                paperEl.style.transform = metrics.top ? 'translateY(' + metrics.top + 'px)' : '';
+            }
             appEl.style.transform = metrics.top ? 'translateY(' + metrics.top + 'px)' : '';
             appEl.classList.toggle('chat-keyboard', metrics.keyboard);
             if (!conversation) window.scrollTo(0, 0);

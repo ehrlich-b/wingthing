@@ -43,7 +43,7 @@ function compose(s, state) {
     const disabled = ['reading', 'control', 'unsupported', 'offline', 'locked', 'ended'].includes(state.key) || !inputAllowed(s);
     ui.sessionCanQueue = state.key === 'working';
     const ready = !disabled && (!queued || state.key === 'waiting') && snap?.inputReady && !snap?.pending;
-    const editable = ready || !disabled && state.key === 'working' && !snap?.pending;
+    const editable = ready || !disabled && (state.key === 'working' || !!snap?.pending || !!snap?.deliveryUnknown);
     const placeholder = state.key === 'unsupported' ? 'Use the terminal' : 'Message ' + sessionDisplayName(s);
     const unresolved = snap?.waitingAnswers?.find(a => !a.outcome && a.providerSessionId === snap?.target?.providerSessionId);
     const checkId = snap?.pending?.request_id || unresolved?.request_id;

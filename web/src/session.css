@@ -62,3 +62,8 @@
 
 .pp-answer-terminal { height: 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--wt-ink-2); }
 .pp-answer-terminal .pp-btn { min-height: 44px; }
+
+@media (max-width: 760px) {
+    #paper.keyboard-visible:has(.pp-main[data-view="session"]) { grid-template-rows: minmax(0, 1fr); padding-bottom: 0; }
+    #paper.keyboard-visible:has(.pp-main[data-view="session"]) :is(.pp-side, .pp-tabs, .pp-hdr, .pp-strip, .pp-session-switch) { display: none; }
+}
