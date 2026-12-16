@@ -3,9 +3,12 @@
 package controlsocket
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/ehrlich-b/wingthing/internal/control"
+	pb "github.com/ehrlich-b/wingthing/internal/egg/pb"
 	"github.com/ehrlich-b/wingthing/internal/testsocket"
 	"net"
 	"os"
@@ -182,4 +185,126 @@ func TestControlEnvelopeRejectsCallerAuthorityAndTrailingData(t *testing.T) {
 			t.Fatalf("accepted caller authority or extra envelope: %s", input)
 		}
 	}
+}
+
+type measuredConn struct {
+	net.Conn
+	lengths []int
+}
+
+func (c *measuredConn) Write(p []byte) (int, error) {
+	c.lengths = append(c.lengths, len(p))
+	return c.Conn.Write(p)
+}
+
+func TestControlSocketLargeTerminalOutput(t *testing.T) {
+	left, right := net.Pipe()
+	sender := &SessionStream{conn: left, scanner: scan(left), encoder: json.NewEncoder(left)}
+	receiver := &SessionStream{conn: right, scanner: scan(right), encoder: json.NewEncoder(right)}
+	defer sender.Close()
+	defer receiver.Close()
+	want := bytes.Repeat([]byte("a"), 1024*1024)
+	done := make(chan error, 1)
+	go func() {
+		var got []byte
+		for len(got) < len(want) {
+			msg, err := receiver.Recv()
+			if err != nil {
+				done <- err
+				return
+			}
+			if msg.SessionId != "session-id" {
+				done <- fmt.Errorf("wrong session ID: %q", msg.SessionId)
+				return
+			}
+			output, ok := msg.Payload.(*pb.SessionMsg_Output)
+			if !ok {
+				done <- fmt.Errorf("wrong payload: %T", msg.Payload)
+				return
+			}
+			got = append(got, output.Output...)
+		}
+		if !bytes.Equal(got, want) {
+			done <- fmt.Errorf("output differs")
+			return
+		}
+		done <- nil
+	}()
+	err := sender.Send(&pb.SessionMsg{SessionId: "session-id", Payload: &pb.SessionMsg_Output{Output: want}})
+	if err != nil {
+		sender.Close()
+		receiver.Close()
+		<-done
+		t.Fatalf("Send large output: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	t.Run("sequence", func(t *testing.T) {
+		left, right := net.Pipe()
+		measured := &measuredConn{Conn: left}
+		sender := &SessionStream{conn: measured, scanner: scan(measured), encoder: json.NewEncoder(measured)}
+		receiver := &SessionStream{conn: right, scanner: scan(right), encoder: json.NewEncoder(right)}
+		defer sender.Close()
+		defer receiver.Close()
+		parts := [][]byte{nil, []byte("small"), bytes.Repeat([]byte("12345678"), 1024*1024/8), bytes.Repeat([]byte("abcdefgh"), 2*1024*1024/8), []byte("live marker")}
+		want := bytes.Join(parts, nil)
+		done := make(chan error, 1)
+		go func() {
+			var got []byte
+			first := true
+			for {
+				msg, err := receiver.Recv()
+				if err != nil {
+					done <- err
+					return
+				}
+				if msg.SessionId != "session-id" {
+					done <- fmt.Errorf("wrong session ID: %q", msg.SessionId)
+					return
+				}
+				switch payload := msg.Payload.(type) {
+				case *pb.SessionMsg_Output:
+					if first && len(payload.Output) != 0 {
+						done <- fmt.Errorf("first acknowledgement is not empty")
+						return
+					}
+					first = false
+					got = append(got, payload.Output...)
+				case *pb.SessionMsg_ExitCode:
+					if first || payload.ExitCode != 17 || !bytes.Equal(got, want) {
+						done <- fmt.Errorf("incorrect output or exit: %d bytes, exit %d", len(got), payload.ExitCode)
+						return
+					}
+					done <- nil
+					return
+				default:
+					done <- fmt.Errorf("unexpected payload %T", payload)
+					return
+				}
+			}
+		}()
+		for _, part := range parts {
+			if err := sender.Send(&pb.SessionMsg{SessionId: "session-id", Payload: &pb.SessionMsg_Output{Output: part}}); err != nil {
+				sender.Close()
+				receiver.Close()
+				<-done
+				t.Fatalf("Send output: %v", err)
+			}
+		}
+		if err := sender.Send(&pb.SessionMsg{SessionId: "session-id", Payload: &pb.SessionMsg_ExitCode{ExitCode: 17}}); err != nil {
+			sender.Close()
+			receiver.Close()
+			<-done
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range measured.lengths {
+			if n > maxEnvelope {
+				t.Fatalf("encoded line exceeds limit: %d", n)
+			}
+		}
+	})
 }
