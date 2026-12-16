@@ -101,6 +101,16 @@ type Session struct {
 	idleTimeout    time.Duration // 0 = disabled
 	done           chan struct{} // closed when process exits
 	exitCode       int
+	ptyReadGate    <-chan struct{} // optional test synchronization before the first read
+	ptyClosed      chan<- struct{} // optional test notification
+	ptyDraining    chan<- struct{} // optional test notification
+	ptyCutoff      chan<- struct{} // optional test notification
+	ptyReaderDone  chan struct{}
+	ptyStop        chan struct{}
+	ptyReaped      chan struct{}
+	ptySlave       *os.File
+	vtermStop      chan struct{}
+	vtermDone      chan struct{}
 	cancelled      bool
 	debug          bool
 	audit          bool
@@ -842,7 +852,7 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 		StartedAt: time.Now(), idleTimeout: rc.IdleTimeout, Cols: rc.Cols, Rows: rc.Rows,
 		replay: newReplayBuffer(rc.Agent), vterm: NewVTerm(int(rc.Cols), int(rc.Rows)),
 		vtermCh: make(chan vtermMsg, 256), useVTE: rc.VTE, sb: sb, cmd: cmd,
-		done: make(chan struct{}), debug: rc.Debug, audit: rc.Audit,
+		done: make(chan struct{}), ptyReaderDone: make(chan struct{}), ptyStop: make(chan struct{}), ptyReaped: make(chan struct{}), vtermStop: make(chan struct{}), vtermDone: make(chan struct{}), debug: rc.Debug, audit: rc.Audit,
 	}
 	captureHome := home
 	processStarted := make(chan struct{})
@@ -876,7 +886,7 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 	}
 
 	size := &pty.Winsize{Cols: uint16(rc.Cols), Rows: uint16(rc.Rows)}
-	ptmx, err := pty.StartWithSize(cmd, size)
+	ptmx, slave, err := startSessionPTY(cmd, size)
 	if err != nil {
 		if sb != nil {
 			if destroyErr := sb.Destroy(); destroyErr != nil {
@@ -898,6 +908,7 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 	cancellableInput, err := s.prepareSessionPTYInput(ptmx, rc, codexRun)
 	if err != nil {
 		_ = ptmx.Close()
+		_ = slave.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		if sb != nil {
@@ -914,7 +925,7 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 	}
 
 	sess.PID, sess.processGroupID = cmd.Process.Pid, cmd.Process.Pid
-	sess.ptmx, sess.nonblockInput = ptmx, cancellableInput
+	sess.ptmx, sess.nonblockInput, sess.ptySlave = ptmx, cancellableInput, slave
 
 	// Set up input auditor if audit is enabled
 	if rc.Audit {
@@ -942,10 +953,10 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 	})
 
 	// VTerm async processing goroutine — must start before readPTY
-	go runVTermLoop(sess.vterm, sess.vtermCh, sess.done)
+	go func() { defer close(sess.vtermDone); runVTermLoop(sess.vterm, sess.vtermCh, sess.vtermStop) }()
 
 	// Read PTY output (with first-byte timing)
-	go s.readPTY(sess)
+	go func() { defer close(sess.ptyReaderDone); s.readPTY(sess) }()
 
 	// Watchdog: if no PTY output within 15s, dump diagnostic info
 	go s.startupWatchdog(sess)
@@ -1006,23 +1017,7 @@ func (s *Server) RunSession(ctx context.Context, rc RunConfig) (runErr error) {
 	// Wait for process exit in background
 	snapshotOwnedByProcess = true
 	go func() {
-		exitCode := 0
-		if err := cmd.Wait(); err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				exitCode = exitErr.ExitCode()
-			} else {
-				exitCode = 1
-			}
-		}
-		sess.mu.Lock()
-		sess.exitCode = exitCode
-		sess.mu.Unlock()
-		close(sess.done)
-		log.Printf("egg: session %s exited with code %d", sessionID, exitCode)
-
-		if err := ptmx.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-			log.Printf("egg: close PTY: %v", err)
-		}
+		exitCode := reapSession(sess, cmd)
 		configSnap.Restore()
 		if sess.sb != nil {
 			if diagPath := sess.sb.DiagLog(); diagPath != "" {
@@ -1372,7 +1367,94 @@ func (s *Server) preserveEggLog() {
 	}
 }
 
+// startSessionPTY retains the slave until the reaped child's queued output is read.
+func startSessionPTY(cmd *exec.Cmd, size *pty.Winsize) (*os.File, *os.File, error) {
+	master, slave, err := pty.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = pty.Setsize(master, size); err == nil {
+		if cmd.Stdin == nil {
+			cmd.Stdin = slave
+		}
+		if cmd.Stdout == nil {
+			cmd.Stdout = slave
+		}
+		if cmd.Stderr == nil {
+			cmd.Stderr = slave
+		}
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.Setsid = true
+		cmd.SysProcAttr.Setctty = true
+		err = cmd.Start()
+	}
+	if err != nil {
+		_ = master.Close()
+		_ = slave.Close()
+		return nil, nil, err
+	}
+	return master, slave, nil
+}
+
+// reapSession waits for the child and publishes its exit.
+func reapSession(sess *Session, cmd *exec.Cmd) int {
+	exitCode := 0
+	if err := cmd.Wait(); err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+	if sess.ptyReaped != nil {
+		close(sess.ptyReaped)
+	}
+	// The child is reaped, but descendants may still have the slave open.
+	// Keep the reader and its consumer alive until EOF, with a bounded cutoff.
+	if sess.ptyDraining != nil {
+		close(sess.ptyDraining)
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-sess.ptyReaderDone:
+	case <-timer.C:
+		log.Printf("egg: session %s PTY drain timed out; forcing cutoff", sess.ID)
+		close(sess.ptyStop)
+		if sess.ptyCutoff != nil {
+			close(sess.ptyCutoff)
+		}
+		if err := sess.ptmx.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			log.Printf("egg: close PTY: %v", err)
+		}
+		<-sess.ptyReaderDone
+	}
+	if err := sess.ptmx.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+		log.Printf("egg: close PTY: %v", err)
+	}
+	if sess.ptyClosed != nil {
+		close(sess.ptyClosed)
+	}
+	if sess.vtermStop != nil {
+		close(sess.vtermStop)
+		<-sess.vtermDone
+	}
+	sess.mu.Lock()
+	sess.exitCode = exitCode
+	sess.mu.Unlock()
+	close(sess.done)
+	log.Printf("egg: session %s exited with code %d", sess.ID, exitCode)
+	return exitCode
+}
+
 func (s *Server) readPTY(sess *Session) {
+	defer func() {
+		if sess.ptySlave != nil {
+			_ = sess.ptySlave.Close()
+		}
+	}()
 	var debugFile *os.File
 	if sess.debug {
 		path := "/tmp/wt-pty-" + sess.Agent + "-" + sess.ID + ".bin"
@@ -1420,14 +1502,42 @@ func (s *Server) readPTY(sess *Session) {
 		}
 	}
 
+	if sess.ptyReadGate != nil {
+		<-sess.ptyReadGate
+	}
 	buf := make([]byte, 4096)
 	firstByte := true
 	for {
-		n, err := sess.ptmx.Read(buf)
-		if (s.exclusiveInput || sess.nonblockInput) && errors.Is(err, unix.EAGAIN) {
-			if err = waitPTYReady(context.Background(), sess.ptmx, unix.POLLIN); err == nil {
+		raw, err := sess.ptmx.SyscallConn()
+		if err != nil {
+			return
+		}
+		var n int
+		var readErr error
+		if err = raw.Control(func(fd uintptr) { n, readErr = unix.Read(int(fd), buf) }); err == nil {
+			err = readErr
+		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if errors.Is(err, unix.EAGAIN) {
+			if sess.ptySlave != nil && sess.ptyReaped != nil {
+				select {
+				case <-sess.ptyReaped:
+					_ = sess.ptySlave.Close()
+					sess.ptySlave = nil
+				default:
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			err = waitPTYReady(ctx, sess.ptmx, unix.POLLIN)
+			cancel()
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
 				continue
 			}
+		}
+		if n == 0 && err == nil {
+			return
 		}
 		if n > 0 {
 			if firstByte {
@@ -1450,6 +1560,8 @@ func (s *Server) readPTY(sess *Session) {
 			offset := sess.replay.WritePosition()
 			select {
 			case sess.vtermCh <- vtermMsg{data: data, offset: offset}:
+			case <-sess.ptyStop:
+				return
 			case <-sess.done:
 				return
 			}

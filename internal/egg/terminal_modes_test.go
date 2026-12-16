@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
+	"os/exec"
+	"sync"
+
+	"github.com/creack/pty"
 	"strings"
 
 	pb "github.com/ehrlich-b/wingthing/internal/egg/pb"
@@ -332,4 +337,153 @@ func TestNativeTerminalReplayPreservesAlternateGridAndTrimmedEnables(t *testing.
 	if bytes.Contains(projected, []byte("\x1b[?1000h")) || !bytes.Contains(projected, mouseTrackingMarker) {
 		t.Fatal("trimmed browser snapshot lost selection contract")
 	}
+}
+
+func TestExitFollowsLastPTYBytes(t *testing.T) {
+	for _, code := range []int{0, 7} {
+		t.Run(fmt.Sprintf("exit_%d", code), func(t *testing.T) {
+			master, slave, err := pty.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer master.Close()
+			if err := preparePTYInput(master); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("sh", "-c", fmt.Sprintf("read line; printf FINAL_MARKER; exit %d", code))
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stdout = slave
+			cmd.Stderr = slave
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			gate := make(chan struct{})
+			var release sync.Once
+			defer release.Do(func() { close(gate) })
+			closed := make(chan struct{})
+			draining := make(chan struct{})
+			cutoff := make(chan struct{})
+			sess := &Session{ID: "fixture", ptmx: master, replay: newReplayBuffer(""), done: make(chan struct{}), vtermCh: make(chan vtermMsg, 16), ptyReadGate: gate, ptyClosed: closed, ptyDraining: draining, ptyReaderDone: make(chan struct{}), ptyStop: make(chan struct{}), ptyReaped: make(chan struct{}), ptySlave: slave, ptyCutoff: cutoff}
+			server := &Server{session: sess}
+			listener := bufconn.Listen(1024 * 1024)
+			rpc := grpc.NewServer()
+			pb.RegisterEggServer(rpc, server)
+			go rpc.Serve(listener)
+			defer rpc.Stop()
+			defer listener.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			conn, err := grpc.NewClient("passthrough:///fixture", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return listener.Dial() }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			stream, err := pb.NewEggClient(conn).Session(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stream.Send(&pb.SessionMsg{SessionId: "fixture", Payload: &pb.SessionMsg_Attach{Attach: true}, AttachOptions: &pb.AttachOptions{NativeTerminal: true}}); err != nil {
+				t.Fatal(err)
+			}
+			first, err := stream.Recv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(first.GetOutput()) != 0 {
+				t.Fatalf("snapshot not empty: %q", first.GetOutput())
+			}
+			readerDone := make(chan struct{})
+			go func() { defer close(readerDone); defer close(sess.ptyReaderDone); server.readPTY(sess) }()
+			waiterDone := make(chan struct{})
+			go func() { defer close(waiterDone); reapSession(sess, cmd) }()
+			if _, err := io.WriteString(input, "go\n"); err != nil {
+				t.Fatal(err)
+			}
+			_ = input.Close()
+			select {
+			case <-closed:
+			case <-draining:
+			case <-ctx.Done():
+				t.Fatal("fixture: waiter neither closed master nor entered drain")
+			}
+			release.Do(func() { close(gate) })
+			var output []byte
+			for {
+				msg, err := stream.Recv()
+				if err != nil {
+					t.Fatalf("receive before exit: %v", err)
+				}
+				if x, ok := msg.Payload.(*pb.SessionMsg_ExitCode); ok {
+					if x.ExitCode != int32(code) {
+						t.Fatalf("exit code = %d", x.ExitCode)
+					}
+					break
+				}
+				output = append(output, msg.GetOutput()...)
+			}
+			if string(output) != "FINAL_MARKER" {
+				t.Errorf("marker before exit: got %q, want exactly FINAL_MARKER", output)
+			}
+			select {
+			case <-readerDone:
+			case <-ctx.Done():
+				t.Fatal("fixture: reader did not join")
+			}
+			<-waiterDone
+			select {
+			case <-cutoff:
+				t.Fatal("normal exit forced cutoff")
+			default:
+			}
+		})
+	}
+	t.Run("retained_slave_forced_cutoff", func(t *testing.T) {
+		master, slave, err := pty.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer master.Close()
+		defer slave.Close()
+		if err := preparePTYInput(master); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", "-c", "exit 0")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cutoff := make(chan struct{})
+		sess := &Session{ID: "retained", ptmx: master, replay: newReplayBuffer(""), done: make(chan struct{}), ptyReaderDone: make(chan struct{}), ptyCutoff: cutoff, ptyStop: make(chan struct{}), vtermCh: make(chan vtermMsg, 16)}
+		consumerDone := make(chan struct{})
+		sess.vtermStop = make(chan struct{})
+		sess.vtermDone = consumerDone
+		vt := NewVTerm(80, 24)
+		go func() { defer close(consumerDone); runVTermLoop(vt, sess.vtermCh, sess.vtermStop) }()
+		go func() { defer close(sess.ptyReaderDone); (&Server{}).readPTY(sess) }()
+		waiterDone := make(chan struct{})
+		go func() { defer close(waiterDone); reapSession(sess, cmd) }()
+		select {
+		case <-waiterDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("forced drain did not finish")
+		}
+		select {
+		case <-cutoff:
+		default:
+			t.Fatal("forced cutoff was not reported")
+		}
+		select {
+		case <-sess.ptyReaderDone:
+		default:
+			t.Fatal("reader did not join")
+		}
+		select {
+		case <-consumerDone:
+		default:
+			t.Fatal("consumer did not join before exit")
+		}
+	})
+
 }
