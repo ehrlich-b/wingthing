@@ -1517,6 +1517,9 @@ func (s *Server) readPTY(sess *Session) {
 		if err = raw.Control(func(fd uintptr) { n, readErr = unix.Read(int(fd), buf) }); err == nil {
 			err = readErr
 		}
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
 		if errors.Is(err, unix.EAGAIN) {
 			if sess.ptySlave != nil && sess.ptyReaped != nil {
 				select {
