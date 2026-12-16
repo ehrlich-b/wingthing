@@ -1454,6 +1454,9 @@ func reapSession(sess *Session, cmd *exec.Cmd) int {
 }
 
 func (s *Server) readPTY(sess *Session) {
+	if sess.auditor != nil {
+		defer sess.auditor.Close()
+	}
 	defer func() {
 		if sess.ptySlave != nil {
 			_ = sess.ptySlave.Close()
@@ -1571,10 +1574,6 @@ func (s *Server) readPTY(sess *Session) {
 			}
 		}
 		if err != nil {
-			// Close auditor on PTY exit
-			if sess.auditor != nil {
-				sess.auditor.Close()
-			}
 			return
 		}
 	}
