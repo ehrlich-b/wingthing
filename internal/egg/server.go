@@ -1230,6 +1230,10 @@ func (s *Server) prepareEndpoint() (net.Listener, error) {
 	if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
 		return fail("write pid", err)
 	}
+	if os.Getenv("WT_EGG_LAUNCH_GUARD_FD") == "3" {
+		_ = syscall.Close(3)
+		_ = os.Unsetenv("WT_EGG_LAUNCH_GUARD_FD")
+	}
 	s.listener = lis
 	return lis, nil
 }

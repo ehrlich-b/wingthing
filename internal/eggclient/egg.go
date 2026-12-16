@@ -731,6 +731,9 @@ func effectiveSpawnProviderSession(agentName string, opts SpawnEggOpts) (string,
 }
 
 // spawnEgg starts a per-session egg child process and returns a connected client.
+var spawnEggBeforeLog func()
+var spawnEggExecutable func() (string, error)
+
 func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggConfig, rows, cols uint32, cwd string, debug, vte, trace bool, identity EggIdentity, idleTimeout time.Duration, opts ...SpawnEggOpts) (client *egg.Client, spawnErr error) {
 	stage, reason := "admission/policy", "preparation_failed"
 	defer func() {
@@ -833,6 +836,11 @@ func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggCo
 		}
 	}
 
+	guard, err := lockEggLaunch(cfg, sessionID, false)
+	if err != nil {
+		return nil, fmt.Errorf("acquire egg launch guard: %w", err)
+	}
+	defer guard.Close()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("create egg dir: %w", err)
 	}
@@ -856,7 +864,11 @@ func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggCo
 		}
 	}
 
-	exe, err := os.Executable()
+	executable := os.Executable
+	if spawnEggExecutable != nil {
+		executable = spawnEggExecutable
+	}
+	exe, err := executable()
 	if err != nil {
 		return nil, fmt.Errorf("find executable: %w", err)
 	}
@@ -1249,6 +1261,9 @@ func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggCo
 		args = append(args, "--rendered-config", rendered)
 	}
 
+	if spawnEggBeforeLog != nil {
+		spawnEggBeforeLog()
+	}
 	logPath := filepath.Join(dir, "egg.log")
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
@@ -1262,6 +1277,9 @@ func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggCo
 	defer cmdutil.RemoveWithLog(envPath)
 
 	child := exec.Command(exe, args...)
+	// The inherited descriptor keeps the guard held if this launcher dies
+	// before the child publishes its PID. The egg closes it after publishing its PID.
+	child.ExtraFiles = []*os.File{guard}
 	// Always build a clean env for the wt-egg-run child process.
 	// Base system vars only. Session values move through an owner-only file so
 	// credentials never appear in the wrapper's argv or ambient environment.
@@ -1280,7 +1298,7 @@ func SpawnEgg(cfg *config.Config, sessionID, agentName string, eggCfg *egg.EggCo
 				childEnv = append(childEnv, e)
 			}
 		}
-		child.Env = childEnv
+		child.Env = append(childEnv, "WT_EGG_LAUNCH_GUARD_FD=3")
 	}
 	child.Stdout = logFile
 	child.Stderr = logFile
