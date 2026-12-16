@@ -9,10 +9,7 @@ import (
 )
 
 func (s *Server) prepareSessionPTYInput(file *os.File, rc RunConfig, codexRun bool) (bool, error) {
-	if !s.exclusiveInput && !nativeRunSupported(rc.Kind, rc.Agent, rc.Command, codexRun) {
-		return false, nil
-	}
-	// Native runs need nonblocking writes so the egg deadline can cancel prompt input.
+	// Nonblocking PTY I/O lets the reader stop when a descendant holds the slave.
 	return true, preparePTYInput(file)
 }
 
