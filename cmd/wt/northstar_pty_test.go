@@ -418,6 +418,7 @@ type northstarPTY struct {
 	transcript    bytes.Buffer
 	screens       strings.Builder
 	artifact      string
+	led           bool
 }
 
 func northstarStartPTY(t *testing.T, f *northstarFixture, binary string, cols, rows int, args ...string) *northstarPTY {

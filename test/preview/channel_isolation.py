@@ -73,9 +73,9 @@ with tempfile.TemporaryDirectory(prefix="wtp-", dir="/tmp") as temporary:
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "terminal_start", "arguments": {"cwd": str(base), "command": ["/bin/sh", "-c", f"touch {process_marker}"]}}},
         ]
-        # Stdio is a wing client: absence must fail without creating state or
+        # Without autostart, absence must fail without creating state or
         # starting a daemon. Start an isolated wing explicitly for tool errors.
-        result = subprocess.run([str(channel_binary), "mcp", "stdio", "--client", "socket-fixture"], env=long_env, input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, timeout=5)
+        result = subprocess.run([str(channel_binary), "mcp", "stdio", "--client", "socket-fixture", "--no-autostart"], env=long_env, input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, timeout=5)
         assert result.returncode != 0 and "no local wing" in result.stderr
         assert not long_state.exists() and not process_marker.exists()
         run(channel_binary, "roost", "start", "--addr", f"127.0.0.1:{free_port()}", extra=long_env)

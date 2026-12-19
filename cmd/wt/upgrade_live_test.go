@@ -176,6 +176,10 @@ func upgradeEvidence(t *testing.T, name string, data any) {
 }
 
 func TestUpgradeLiveSessions(t *testing.T) {
+	source := os.Getenv("WT_UPGRADE_BASELINE_BINARY")
+	if source == "" {
+		t.Skip("set WT_UPGRADE_BASELINE_BINARY to a released v0.149.5 binary")
+	}
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -201,10 +205,6 @@ func TestUpgradeLiveSessions(t *testing.T) {
 		}
 	}
 	// Copy the installed historical binary before inspecting or running it.
-	source := os.Getenv("WT_UPGRADE_BASELINE_BINARY")
-	if source == "" {
-		source = "/usr/local/bin/wt"
-	}
 	old := filepath.Join(bin, "wt-old")
 	upgradeCopy(t, source, old)
 	environment := []string{"HOME=" + home, "WINGTHING_DIR=" + state, "PATH=" + bin + ":/usr/bin:/bin", "TERM=xterm-256color", "SHELL=/bin/sh", "PYTHONDONTWRITEBYTECODE=1"}
@@ -430,6 +430,12 @@ func upgradeSHA(t *testing.T, path string) string {
 }
 
 func TestUpgradeReplaceFromFixtureFeed(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux builds trust the fixture feed through SSL_CERT_FILE")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("builds two versions and needs the Go toolchain")
+	}
 	root := t.TempDir()
 	before := upgradeBuild(t, root, "v0.150.0")
 	after := upgradeBuild(t, root, "v0.150.1")

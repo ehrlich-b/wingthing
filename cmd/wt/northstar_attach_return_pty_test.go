@@ -204,18 +204,33 @@ func northstarReturnSession(t *testing.T, f *northstarFixture, state, id, name, 
 
 func northstarReturnWait(t *testing.T, h *northstarPTY, wantFailure bool) {
 	t.Helper()
-	select {
-	case err := <-h.done:
-		if (err != nil) != wantFailure {
-			t.Fatalf("PTY exit=%v expected failure=%v", err, wantFailure)
+	if h.led {
+		// A surviving Darwin session keeps the PTY open; wait for the
+		// guardian's restoration instead of EOF.
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			state, err := term.GetState(int(h.master.Fd()))
+			h.mu.Lock()
+			modesRestored := reflect.DeepEqual(h.modes.snapshot(), h.initialModes)
+			h.mu.Unlock()
+			if err == nil && reflect.DeepEqual(state, h.before) && modesRestored {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("PTY child failed to return")
+	} else {
+		select {
+		case err := <-h.done:
+			if (err != nil) != wantFailure {
+				t.Fatalf("PTY exit=%v expected failure=%v", err, wantFailure)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("PTY child failed to return")
+		}
+		// Closing the fixture's spare slave lets kernel PTY EOF fence all final
+		// writes, including the guardian's output after a killed client.
+		_ = h.slave.Close()
+		<-h.readDone
 	}
-	// Closing the fixture's spare slave lets kernel PTY EOF fence all final
-	// writes, including the guardian's output after a killed client.
-	_ = h.slave.Close()
-	<-h.readDone
 	state, err := term.GetState(int(h.master.Fd()))
 	if err != nil || !reflect.DeepEqual(state, h.before) {
 		t.Fatalf("original termios not restored: before=%+v after=%+v err=%v", h.before, state, err)
@@ -283,7 +298,18 @@ func TestNorthstarPTYAttachReturn(t *testing.T) {
 		for _, ending := range []string{"detach", "transport-drop", "killed-client"} {
 			t.Run(ending, func(t *testing.T) {
 				initial := map[int]bool{25: false, 1002: true, 1004: true, 2004: true}
-				h := northstarStartPTYModes(t, f, binary, 100, 24, initial, "attach", "same")
+				fixture, client, args := f, binary, []string{"attach", "same"}
+				led := runtime.GOOS == "darwin" && ending == "killed-client"
+				if led {
+					cmd := exec.CommandContext(t.Context(), binary, args...)
+					cmd.Env = f.env
+					leader, _ := fidelityKillable(t, cmd)
+					copy := *f
+					copy.env = leader.Env
+					fixture, client, args = &copy, leader.Path, leader.Args[1:]
+				}
+				h := northstarStartPTYModes(t, fixture, client, 100, 24, initial, args...)
+				h.led = led
 				h.expect("nondefault attachment ready", 0, "LOCAL_RETURN_READY")
 				northstarReturnAttached(t, local)
 				switch ending {
@@ -292,7 +318,11 @@ func TestNorthstarPTYAttachReturn(t *testing.T) {
 				case "transport-drop":
 					h.send("F")
 				case "killed-client":
-					if err := h.cmd.Process.Kill(); err != nil {
+					signal := syscall.SIGKILL
+					if h.led {
+						signal = syscall.SIGUSR1
+					}
+					if err := h.cmd.Process.Signal(signal); err != nil {
 						t.Fatal(err)
 					}
 				}
