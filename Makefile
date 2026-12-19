@@ -310,7 +310,7 @@ endif
 	@cp scripts/install.sh test/linux/install.sh
 	# Repo files the compiled cmd/wt tests read, at their repo paths. The image
 	# puts this tree at / and wt-tests.sh runs wt-tests from /cmd/wt.
-	@set -e; for path in cmd/wt/testdata internal/config/testdata internal/phonepair/testdata scripts/examples fly.toml \
+	@set -e; for path in cmd/wt/testdata internal/config/testdata internal/phonepair/testdata internal/relay/templates/home.html scripts/examples fly.toml \
 		mobile/ios/WingthingCore/Sources/WingthingCore/PairingEmoji.swift mobile/ios/WingthingCore/Sources/WingthingCore/PhonePairing.swift; do \
 		dir="test/linux/repo-fixtures/$$(dirname "$$path")"; mkdir -p "$$dir"; cp -R "$$path" "$$dir/"; \
 	done
