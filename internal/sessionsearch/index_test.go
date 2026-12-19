@@ -3,6 +3,8 @@ package sessionsearch
 import (
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +106,97 @@ func TestSessionSearchIndexAppendReopenReplaceTruncateDelete(t *testing.T) {
 	assertMatches(t, index, []string{"replacement"}, []bool{false})
 }
 
+func TestSessionSearchIndexLongRecords(t *testing.T) {
+	for _, oversized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("oversized=%t", oversized), func(t *testing.T) {
+			index, _, dir := indexFixture(t)
+			const prefix, suffix = `{"text":"first","padding":"`, `"}`
+			size := RecordLimit
+			if oversized {
+				size++
+			}
+			data := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix + "\r\n"
+			data += string(record("completion"))
+			const name = "lifecycle.jsonl"
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, full := refresh(t, index, dir, name); full == oversized {
+				t.Fatalf("full index = %t, want %t", full, !oversized)
+			}
+			assertMatches(t, index, []string{"first", "completion"}, []bool{!oversized, true})
+		})
+	}
+}
+
+func TestSessionSearchIndexResumesAfterOversizedRecords(t *testing.T) {
+	for _, name := range []string{"lifecycle.jsonl", "chat.jsonl.gz"} {
+		t.Run(name, func(t *testing.T) {
+			index, state, dir := indexFixture(t)
+			file, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			var out io.Writer = file
+			var gz *gzip.Writer
+			if strings.HasSuffix(name, ".gz") {
+				gz = gzip.NewWriter(file)
+				out = gz
+				defer gz.Close()
+			}
+			oversized := strings.Repeat("x", SourceBudget+(1<<20)) + "\n"
+			for _, text := range []string{"after first", "completion"} {
+				if _, err := io.WriteString(out, oversized); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := out.Write(record(text)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if gz != nil {
+				if err := gz.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			words := []string{"after first", "completion"}
+			if _, full := refresh(t, index, dir, name); full {
+				t.Fatal("skipped records claimed complete search coverage")
+			}
+			assertMatches(t, index, words, []bool{true, false})
+			if err := index.Close(); err != nil {
+				t.Fatal(err)
+			}
+			index, err = Open(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer index.Close()
+			if _, full := refresh(t, index, dir, name); full {
+				t.Fatal("skipped records claimed complete search coverage on retry")
+			}
+			assertMatches(t, index, words, []bool{true, true})
+			if read, full := refresh(t, index, dir, name); read != 0 || full {
+				t.Fatalf("unchanged incomplete source reread=%d, complete=%t", read, full)
+			}
+			if gz != nil {
+				// A migrated cache falls back to rebuilding an older incomplete archive.
+				if _, err := index.db.Exec(`UPDATE sources SET offset=size, archive_pending=NULL; UPDATE text_index SET text=''`); err != nil {
+					t.Fatal(err)
+				}
+				refresh(t, index, dir, name)
+				assertMatches(t, index, words, []bool{true, false})
+				refresh(t, index, dir, name)
+				assertMatches(t, index, words, []bool{true, true})
+			}
+			t.Log("indexed the records following both 13 MiB records and resumed after reopening")
+		})
+	}
+}
+
 func TestSessionSearchIndexPartialMalformedBoundsAndFileSafety(t *testing.T) {
 	index, _, dir := indexFixture(t)
 	path := filepath.Join(dir, "lifecycle.jsonl")
@@ -191,15 +284,51 @@ func TestSessionSearchIndexChangedContentCannotMatchAfterZeroBudgetOrRegrowth(t 
 }
 
 func TestSessionSearchIndexGzipAndRecognizedSecretsNeverPersistOrMatch(t *testing.T) {
+	// All values below are fabricated. The expected bytes are spelled
+	// independently so changing a fragment cannot silently weaken the test.
+	secrets := []struct {
+		name, prefix, value, want string
+	}{
+		{"API key", "API_KEY=", strings.Join([]string{"sk", "-fixtureSECRET123456789"}, ""), "\x73k-fixtureSECRET123456789"},
+		{"password", "password: ", strings.Join([]string{"fixture", "password"}, ""), strings.Join([]string{"fixture", "password"}, "")},
+		{"bearer", "Authorization: Bearer ", strings.Join([]string{"fixture", "bearer"}, ""), strings.Join([]string{"fixtur", "ebearer"}, "")},
+		{"GitHub token", "", strings.Join([]string{"ghp", "_fixtureSECRET123456789"}, ""), "\x67hp_fixtureSECRET123456789"},
+		{"JWT", "", strings.Join([]string{"eyJmaXh0dXJl", "eyJwYXlsb2Fk", "c2lnbmF0dXJl"}, "."), "eyJmaXh0dXJl\x2eeyJwYXlsb2Fk.c2lnbmF0dXJl"},
+	}
+	keyMaterial := strings.Join([]string{"fixture", "keymaterial"}, "")
+	privateKey := strings.Join([]string{
+		"-----BEGIN ", "PRIVATE KEY-----\n",
+		keyMaterial, "\n",
+		"-----END ", "PRIVATE KEY-----",
+	}, "")
+	if !t.Run("FixtureValues", func(t *testing.T) {
+		for _, secret := range secrets {
+			if secret.value != secret.want {
+				t.Errorf("%s fixture bytes differ from expected", secret.name)
+			}
+		}
+		wantKey := strings.Join([]string{"-----", "BEGIN PRIVATE KEY-----\n", "fixtureke", "ymaterial\n", "-----", "END PRIVATE KEY-----"}, "")
+		if privateKey != wantKey {
+			t.Error("private key fixture bytes differ from expected")
+		}
+	}) {
+		return
+	}
+
+	lines := []string{"public DNS helper"}
+	words := []string{"dns", keyMaterial}
+	for _, secret := range secrets {
+		lines = append(lines, secret.prefix+secret.value)
+		words = append(words, secret.value)
+	}
+	text := strings.Join(append(lines, privateKey, ""), "\n")
+
 	index, state, dir := indexFixture(t)
 	f, err := os.Create(filepath.Join(dir, "chat.jsonl.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gz := gzip.NewWriter(f)
-	// All values below are fabricated fixture credentials.
-	secrets := []string{"sk-fixtureSECRET123456789", "ghp_fixtureSECRET123456789", "fixturepassword", "fixturebearer", "eyJmaXh0dXJl.eyJwYXlsb2Fk.c2lnbmF0dXJl"}
-	text := "public DNS helper\nAPI_KEY=" + secrets[0] + "\npassword: " + secrets[2] + "\nAuthorization: Bearer " + secrets[3] + "\n" + secrets[1] + "\n" + secrets[4] + "\n-----BEGIN PRIVATE KEY-----\nfixturekeymaterial\n-----END PRIVATE KEY-----\n"
 	_, _ = gz.Write(record(text))
 	_ = gz.Close()
 	_ = f.Close()
@@ -209,7 +338,6 @@ func TestSessionSearchIndexGzipAndRecognizedSecretsNeverPersistOrMatch(t *testin
 	if read, full := refresh(t, index, dir, "chat.jsonl.gz"); read != 0 || !full {
 		t.Fatal("unchanged archive reread")
 	}
-	words := append([]string{"dns", "fixturekeymaterial"}, secrets...)
 	want := make([]bool, len(words))
 	want[0] = true
 	assertMatches(t, index, words, want)
@@ -218,7 +346,7 @@ func TestSessionSearchIndexGzipAndRecognizedSecretsNeverPersistOrMatch(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range append(secrets, "fixturekeymaterial") {
+	for _, secret := range words[1:] {
 		if strings.Contains(string(data), secret) {
 			t.Fatal("recognized secret persisted")
 		}

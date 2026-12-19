@@ -51,8 +51,14 @@ func daemonStatePath(name string) string {
 	return filepath.Join(dir, name)
 }
 
+const (
+	wingPidFile    = "wing.pid"
+	roostPidFile   = "roost.pid"
+	wingStatusFile = "wing.status"
+)
+
 func WingPidPath() string {
-	return daemonStatePath("wing.pid")
+	return daemonStatePath(wingPidFile)
 }
 
 const maxLogSize = 1 << 20 // 1MB
@@ -115,7 +121,7 @@ func WingLogPath() string {
 }
 
 func WingStatusPath() string {
-	return daemonStatePath("wing.status")
+	return daemonStatePath(wingStatusFile)
 }
 
 // wingStatus is the JSON schema for wing.status.
@@ -150,7 +156,11 @@ func WriteWingStatusForRoost(state, lastErr, roostURL string) {
 }
 
 func ReadWingStatus() (*WingStatus, error) {
-	data, err := os.ReadFile(WingStatusPath())
+	return readWingStatus(WingStatusPath())
+}
+
+func readWingStatus(path string) (*WingStatus, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +192,7 @@ func WaitForWingStatus(pid int, timeout time.Duration) string {
 }
 
 func RoostPidPath() string {
-	return daemonStatePath("roost.pid")
+	return daemonStatePath(roostPidFile)
 }
 
 func RoostArgsPath() string {
@@ -329,17 +339,26 @@ var (
 // identifies the expected wt foreground daemon. PIDs are recycled, so merely
 // finding a live same-UID process is not enough before callers send signals.
 func ReadPidFrom(path string, kind DaemonKind) (int, error) {
+	return readPidFrom(path, kind, true)
+}
+
+func readPidFrom(path string, kind DaemonKind, cleanStale bool) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if !cleanStale && (err != nil || pid <= 0) {
+		return 0, fmt.Errorf("invalid PID in %s", path)
+	}
 	if err != nil {
 		_ = os.Remove(path)
 		return 0, fmt.Errorf("%w: invalid PID: %v", errStaleDaemonPID, err)
 	}
 	if !procinfo.OwnedProcessIsAlive(pid) {
-		_ = os.Remove(path)
+		if cleanStale {
+			_ = os.Remove(path)
+		}
 		return 0, errStaleDaemonPID
 	}
 	matches, inspectErr := inspectDaemonPid(pid, kind)
@@ -347,7 +366,9 @@ func ReadPidFrom(path string, kind DaemonKind) (int, error) {
 		return 0, inspectErr
 	}
 	if !matches {
-		_ = os.Remove(path)
+		if cleanStale {
+			_ = os.Remove(path)
+		}
 		return 0, errStaleDaemonPID
 	}
 	return pid, nil
@@ -423,8 +444,33 @@ func ParseSavedDaemonArgs(data []byte, kind DaemonKind) ([]string, error) {
 // both metadata files identify live daemons, fail closed so lifecycle commands
 // do not stop an arbitrary half of the conflicting installation.
 func ReadDaemon() (int, DaemonKind, error) {
-	wingPID, wingErr := ReadPidFrom(WingPidPath(), WingDaemon)
-	roostPID, roostErr := ReadPidFrom(RoostPidPath(), RoostDaemon)
+	return readDaemon(WingPidPath(), RoostPidPath(), true)
+}
+
+// InspectWingStatus reads daemon metadata without initializing state or removing
+// stale PID files. Malformed PID metadata is an inspection error.
+func InspectWingStatus() (int, *WingStatus, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err := config.ValidateStateDirectory(dir); err != nil {
+		return 0, nil, err
+	}
+	pid, _, err := readDaemon(filepath.Join(dir, wingPidFile), filepath.Join(dir, roostPidFile), false)
+	if err != nil {
+		return 0, nil, err
+	}
+	status, err := readWingStatus(filepath.Join(dir, wingStatusFile))
+	if err != nil && !os.IsNotExist(err) {
+		return 0, nil, fmt.Errorf("read wing status: %w", err)
+	}
+	return pid, status, nil
+}
+
+func readDaemon(wingPath, roostPath string, cleanStale bool) (int, DaemonKind, error) {
+	wingPID, wingErr := readPidFrom(wingPath, WingDaemon, cleanStale)
+	roostPID, roostErr := readPidFrom(roostPath, RoostDaemon, cleanStale)
 	if wingErr == nil && roostErr == nil {
 		return 0, "", fmt.Errorf("both wing (pid %d) and roost (pid %d) daemons are running", wingPID, roostPID)
 	}

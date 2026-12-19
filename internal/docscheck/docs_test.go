@@ -533,12 +533,12 @@ func TestCompatibilityDocumentationNamesTheConfiguredBaseline(t *testing.T) {
 	}
 	for _, phrase := range []string{
 		`if [ -z "${WT_COMPAT_BASELINE_REF:-}" ]; then`,
-		`for baseline_ref in v0.144.1 v0.147.0; do`,
+		`for baseline_ref in v0.144.1 v0.147.0 v0.149.5; do`,
 		`WT_COMPAT_BASELINE_REF="$baseline_ref" "$0"`,
 		`BASELINE_REF="$WT_COMPAT_BASELINE_REF"`,
 	} {
 		if !strings.Contains(string(script), phrase) {
-			t.Errorf("compatibility script must keep both default baselines and an explicit override: missing %q", phrase)
+			t.Errorf("compatibility script must keep the default baselines and an explicit override: missing %q", phrase)
 		}
 	}
 }

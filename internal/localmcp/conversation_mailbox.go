@@ -390,6 +390,8 @@ func ServeConversationMailboxClient(ctx context.Context, in io.Reader, out io.Wr
 		return fmt.Errorf("--execution: %w", err)
 	}
 	client := conversationMailboxClient{dir: dir, conversation: conversation, session: session}
+	drainCtx, cancelDrain := context.WithCancel(ctx)
+	defer cancelDrain()
 	callCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	scanner := bufio.NewScanner(in)
@@ -427,11 +429,26 @@ func ServeConversationMailboxClient(ctx context.Context, in io.Reader, out io.Wr
 		go func(request localMCPRequest) {
 			defer calls.Done()
 			defer func() { <-slots }()
-			write(forwardMailboxCall(callCtx, client, request))
+			requestCtx := callCtx
+			if request.Method == "tools/call" {
+				// stdin can close while the provider is still reading replies.
+				var call localMCPToolCallParams
+				_ = json.Unmarshal(request.Params, &call)
+				var cancelRequest context.CancelFunc
+				timeout := localStdioToolTimeout(call.Name, call.Arguments, conversationBrokerRecoveryTimeout)
+				requestCtx, cancelRequest = context.WithTimeout(drainCtx, timeout)
+				defer cancelRequest()
+			}
+			write(forwardMailboxCall(requestCtx, client, request))
 		}(request)
 	}
 	scanErr := scanner.Err()
+	// Request/reply calls can finish after EOF. Task observations still stop
+	// with their client and the broker keeps its durable execution.
 	cancel()
+	if scanErr != nil {
+		cancelDrain()
+	}
 	calls.Wait()
 	if scanErr != nil {
 		return fmt.Errorf("read MCP request: %w", scanErr)

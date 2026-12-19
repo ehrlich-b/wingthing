@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -300,5 +301,69 @@ func TestDashboardRegistryCancelsPendingTargetsAndPreservesPicker(t *testing.T) 
 	inv.reload(s, map[string]config.Remote{}, nil)
 	if s.picker != 0 {
 		t.Fatal("removed picker selection not reset")
+	}
+}
+
+func TestNavigationLatencyDuringStalledRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	input, writer := pipeInput(t)
+	started := make(chan struct{})
+	local := fixture().machines["local"].sessions
+	inv := newInventory(func(ctx context.Context, name string) ([]eggclient.LocalSession, error) {
+		if name == "local" {
+			return local, nil
+		}
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	frames := make(chan string, 1)
+	output := writerFunc(func(p []byte) (int, error) {
+		select {
+		case frames <- string(p):
+		case <-ctx.Done():
+		}
+		return len(p), nil
+	})
+	var restored atomic.Int32
+	finished := make(chan error, 1)
+	go func() {
+		finished <- run(ctx, fixture(), inv, nil, fakeTerminal(io.Discard, &restored), remotepkg.IO{In: input, Out: output}, nil, nil)
+	}()
+	defer func() { cancel(); receive(t, finished) }()
+	receive(t, started)
+	// Wait for the initial screen with both local rows before timing input.
+	selected := func(frame, name string) bool {
+		return regexp.MustCompile(`(?m)> [^\n]*` + name).MatchString(frame)
+	}
+	for {
+		frame := receive(t, frames)
+		if selected(frame, "review") && strings.Contains(frame, "build") {
+			break
+		}
+	}
+	samples := make([]time.Duration, 1000)
+	for i := range samples {
+		key, want := "j", "build"
+		if i%2 != 0 {
+			key, want = "k", "review"
+		}
+		start := time.Now()
+		if _, err := writer.Write([]byte(key)); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			frame := receive(t, frames)
+			if selected(frame, want) {
+				break
+			}
+		}
+		samples[i] = time.Since(start)
+	}
+	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+	p95 := samples[949]
+	t.Logf("1000 input-to-render navigation events with stalled remote: p95=%s", p95)
+	if p95 >= 50*time.Millisecond {
+		t.Fatalf("navigation p95 %s exceeds 50ms", p95)
 	}
 }

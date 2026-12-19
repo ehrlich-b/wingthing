@@ -49,11 +49,70 @@ func (s *Store) CreateTask(t *Task) error {
 	if t.Type == "" {
 		t.Type = "prompt"
 	}
-	_, err := s.db.Exec(`INSERT INTO tasks (id, type, what, run_at, agent, model, timeout_seconds, isolation, memory, parent_id, status, cron, wing_id, retry_count, max_retries, depends_on, cwd, prompt_name, prompt_revision, principal, runner_pid, egg_config)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("create task %s: %w", t.ID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Acquire the SQLite write lock before reading the dependency graph.
+	// A deferred transaction that reads first cannot safely upgrade under contention.
+	_, err = tx.Exec(`INSERT INTO tasks (id, type, what, run_at, agent, model, timeout_seconds, isolation, memory, parent_id, status, cron, wing_id, retry_count, max_retries, depends_on, cwd, prompt_name, prompt_revision, principal, runner_pid, egg_config)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Type, t.What, t.RunAt.UTC().Format(timeFmt), t.Agent, t.Model, t.TimeoutSeconds, t.Isolation, t.Memory, t.ParentID, t.Status, t.Cron, t.WingID, t.RetryCount, t.MaxRetries, t.DependsOn, t.CWD, t.PromptName, t.PromptRevision, t.Principal, t.RunnerPID, t.EggConfigYAML)
 	if err != nil {
 		return fmt.Errorf("create task: %w", err)
+	}
+	if err := validateTaskDependencies(tx, t); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Unknown dependencies may arrive later; reject the insertion that closes a cycle.
+func validateTaskDependencies(tx *sql.Tx, t *Task) error {
+	if t.DependsOn == nil {
+		return nil
+	}
+	var roots []string
+	// Preserve the existing ListReady diagnostic for malformed stored values.
+	if json.Unmarshal([]byte(*t.DependsOn), &roots) != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var visit func(string) error
+	visit = func(id string) error {
+		if id == t.ID {
+			return fmt.Errorf("create task %s: dependency cycle through %s", t.ID, id)
+		}
+		if seen[id] {
+			return nil
+		}
+		seen[id] = true
+		var deps *string
+		err := tx.QueryRow("SELECT depends_on FROM tasks WHERE id = ?", id).Scan(&deps)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("create task %s: load dependency %s: %w", t.ID, id, err)
+		}
+		if deps != nil {
+			var ids []string
+			if err := json.Unmarshal([]byte(*deps), &ids); err != nil {
+				return fmt.Errorf("create task %s: decode dependencies for task %s: %w", t.ID, id, err)
+			}
+			for _, dep := range ids {
+				if err := visit(dep); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	for _, id := range roots {
+		if err := visit(id); err != nil {
+			return err
+		}
 	}
 	return nil
 }

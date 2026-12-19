@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "fixture-existing": {"type": "stdio", "command": "/bin/true", "args": []}
+  }
+}

@@ -1,61 +1,129 @@
-// Organization-mode compatibility canary. Drives the containerized shared roost
-// as three enrolled principals plus one outsider through dashboard layout, terminal
-// lifecycle, encryption, path ACLs, enrollment, account/org, and mobile behavior.
+// Browser-to-roost canary for the Paper shell over an insecure HTTP origin.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import { chromium } from 'playwright';
-import crypto from 'crypto';
-import fs from 'fs';
 
 const BASE = process.env.ROOST_URL || 'http://roost:8080';
 const OUT = process.env.OUT_DIR || '/out';
+const ROOT = '/opt/wingthing';
+const ENG = ROOT + '/eng';
+const SUPPORT = ROOT + '/support';
 const TOKENS = {
   alice: 'canary-alice-session-token-0000000001',
   bob: 'canary-bob-session-token-000000000002',
   carol: 'canary-carol-session-token-0000000003',
   dave: 'canary-dave-session-token-00000000004',
 };
-const SUPPORT_TEXT_NAME = `support-note-${crypto.randomBytes(6).toString('hex')}.txt`;
-const SUPPORT_TEXT_BYTES = Buffer.from('support upload round trip\n');
 
 const results = { base: BASE, steps: [], consoleErrors: [], pageErrors: [], failedRequests: [] };
-let stepNo = 0;
 
-function record(name, ok, note) {
-  results.steps.push({ n: ++stepNo, name, ok, note: note || '' });
+function record(name, ok, note = '') {
+  results.steps.push({ name, ok, note });
   console.log(`[${ok ? 'PASS' : 'FAIL'}] ${name}${note ? ' — ' + note : ''}`);
 }
 
-function watch(page, who) {
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') results.consoleErrors.push({ who, text: msg.text().slice(0, 500) });
-  });
-  page.on('pageerror', (err) => results.pageErrors.push({ who, text: String(err).slice(0, 500) }));
-  page.on('requestfailed', (req) => {
-    const f = req.failure();
-    // aborted requests are routine (navigation, ws teardown)
-    const expectedMCPCallback = req.url().startsWith('http://127.0.0.1:65534/callback?');
-    if (f && f.errorText !== 'net::ERR_ABORTED' && !expectedMCPCallback) {
-      results.failedRequests.push({ who, url: req.url().slice(0, 200), err: f.errorText });
-    }
-  });
-}
-
-async function shot(page, name) {
-  await page.screenshot({ path: `${OUT}/${String(stepNo + 1).padStart(2, '0')}-${name}.png`, fullPage: false });
-}
-
-async function newUser(browser, who, viewport) {
-  const ctx = await browser.newContext({ viewport, deviceScaleFactor: viewport.width < 500 ? 2 : 1 });
+async function signedIn(browser, who, width = 1440) {
+  const ctx = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 } });
   await ctx.addCookies([{ name: 'wt_session', value: TOKENS[who], url: BASE }]);
   const page = await ctx.newPage();
-  watch(page, who + (viewport.width < 500 ? '-mobile' : ''));
+  page.setDefaultTimeout(15000);
+  page.on('console', message => {
+    if (message.type() !== 'error') return;
+    const text = message.text();
+    const expected = who === 'dave' && text.includes('401 (Unauthorized)');
+    results.consoleErrors.push({ who, text, expected });
+  });
+  page.on('pageerror', error => results.pageErrors.push({ who, text: String(error) }));
+  page.on('requestfailed', request => {
+    const error = request.failure()?.errorText;
+    const callback = request.url().startsWith('http://127.0.0.1:65534/callback?');
+    if (error && error !== 'net::ERR_ABORTED' && !callback) {
+      results.failedRequests.push({ who, url: request.url(), error });
+    }
+  });
   return { ctx, page };
 }
 
-async function waitWing(page) {
-  await page.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#wing-status .wing-box', { timeout: 30000 });
-  // let wing detail websocket data settle
-  await page.waitForTimeout(2000);
+const app = (page, hash = '') => page.goto(BASE + '/app/' + hash, { waitUntil: 'domcontentloaded' });
+const paper = page => page.locator('#paper');
+const nav = (page, hash) => paper(page).locator(`nav a[href="${hash}"]:visible`);
+const row = (page, route) => paper(page).locator(`.pp-srow[href="${route}"]`);
+const project = (page, path) => page.locator(`#palette-results .palette-item[data-path="${path}"]`);
+const shot = (page, name) => page.screenshot({ path: `${OUT}/${name}.png` });
+
+async function chooseProject(page, allowed, forbidden) {
+  await paper(page).locator('.pp-new').click();
+  await paper(page).getByRole('button', { name: 'Choose project' }).click();
+  const search = page.locator('#palette-search');
+  await search.fill(ROOT + '/');
+  await project(page, allowed).waitFor();
+  if (forbidden) {
+    assert.equal(await project(page, forbidden).count(), 0, `forbidden project listed: ${forbidden}`);
+    await search.fill(forbidden);
+    await page.locator('#palette-results .palette-item.selected').waitFor({ state: 'detached' });
+    await search.press('Enter');
+    assert.ok(await search.isVisible(), 'a forbidden exact path must not launch');
+    await search.fill(allowed);
+    await project(page, allowed).waitFor();
+    record(`project picker offers ${allowed} and refuses ${forbidden}`, true);
+  }
+}
+
+const engine = page => paper(page).locator('[data-engine="terminal"] #terminal-section');
+
+async function waitForOutput(page, text, engineName = 'terminal') {
+  // The terminal can wrap a marker across rows after a resize.
+  try {
+    await page.waitForFunction(({ text, engineName }) =>
+      document.querySelector(`#paper [data-engine="${engineName}"] .xterm-rows`)?.textContent.includes(text), { text, engineName });
+  } catch (error) {
+    throw new Error(`terminal output did not contain ${JSON.stringify(text)}`, { cause: error });
+  }
+}
+
+async function waitForControl(page) {
+  const terminal = engine(page);
+  // Paper only shows this state once E2E key derivation and control are ready.
+  await paper(page).locator('[data-terminal-kicker]').filter({ hasText: "You're typing" }).waitFor();
+  await terminal.locator('.xterm-helper-textarea').waitFor({ state: 'attached' });
+  return terminal;
+}
+
+async function launch(page, path, forbidden) {
+  await chooseProject(page, path, forbidden);
+  await project(page, path).click();
+  await page.waitForURL(url => /^#session\/[^/]+\/[^/]+$/.test(url.hash));
+  const route = new URL(page.url()).hash;
+  await waitForOutput(page, 'cwd=' + path, 'session-screen');
+  const terminal = await takeOver(page);
+  await waitForOutput(page, 'cwd=' + path);
+  record(`launch and encrypted terminal in ${path}`, true, route);
+  return { route, terminal };
+}
+
+async function command(terminal, input, expected = 'ECHO:' + input) {
+  const textarea = terminal.locator('.xterm-helper-textarea');
+  await textarea.pressSequentially(input);
+  await textarea.press('Enter');
+  await waitForOutput(terminal.page(), expected);
+}
+
+async function takeOver(page) {
+  await paper(page).getByRole('button', { name: 'Take over', exact: true }).click();
+  return waitForControl(page);
+}
+
+async function openSessions(page) {
+  await nav(page, '#sessions').click();
+  await paper(page).getByRole('heading', { name: 'Sessions', exact: true }).waitFor();
+}
+
+async function checkAccount(page, email) {
+  await nav(page, '#account').click();
+  const account = paper(page).locator('[data-engine="account"]');
+  await account.getByText(email, { exact: true }).waitFor();
+  assert.equal(await account.locator('#ac-org-list').count(), 0);
 }
 
 async function testMCPBrowserConsent(principal) {
@@ -73,7 +141,7 @@ async function testMCPBrowserConsent(principal) {
   if (registration.status() !== 201 || !registered.client_id) {
     record('alice: MCP browser consent client registers', false,
       `status=${registration.status()} body=${JSON.stringify(registered).slice(0, 160)}`);
-    return;
+    throw new Error('MCP consent prerequisite failed');
   }
 
   const authorize = new URL(BASE + '/oauth/authorize');
@@ -90,7 +158,7 @@ async function testMCPBrowserConsent(principal) {
   if (!response?.ok() || await principal.page.locator('button.approve').count() !== 1) {
     record('alice: MCP browser consent page renders in org mode', false,
       `status=${response?.status() || 0}`);
-    return;
+    throw new Error('MCP consent prerequisite failed');
   }
 
   const consentResponse = principal.page.waitForResponse((candidate) =>
@@ -176,672 +244,149 @@ async function testMCPBrowserConsent(principal) {
     `status=${blocked.status()}`);
 }
 
-// Open the command palette, type a path, launch a session there.
-async function launchTerminal(page, path) {
-  await page.keyboard.press('ControlOrMeta+k');
-  await page.waitForSelector('#palette-search', { state: 'visible', timeout: 10000 });
-  await page.fill('#palette-search', path);
-  await page.waitForTimeout(1500); // debounced dir.list over the tunnel
-  await page.keyboard.press('Enter');
-  try {
-    await page.waitForSelector('#terminal-section', { state: 'visible', timeout: 8000 });
-  } catch {
-    // Enter needs a selected palette row; click the first result instead
-    const item = page.locator('#palette-results .palette-item').first();
-    if (await item.count()) await item.click();
-    await page.waitForSelector('#terminal-section', { state: 'visible', timeout: 10000 });
-  }
-}
-
-// Wait for the E2E identity lock (or fail-closed error) after terminal open.
-async function waitLock(page) {
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    const status = await page.locator('#pty-status').textContent().catch(() => '');
-    if (status && status.includes('\u{1F512}')) return { ok: true, status };
-    if (status && /failed|verification/i.test(status)) return { ok: false, status };
-    const text = await terminalText(page).catch(() => '');
-    if (/egg crashed|egg exited/i.test(text)) {
-      const line = (text.split('\n').find((l) => /egg crashed|egg exited|no egg\.yaml/i.test(l)) || '').trim();
-      return { ok: false, status: 'egg crashed: ' + line.slice(0, 160) };
-    }
-    await page.waitForTimeout(500);
-  }
-  return { ok: false, status: '(timeout — no lock, no error)' };
-}
-
-async function terminalText(page) {
-  // xterm DOM renderer keeps text rows under .xterm-rows; fall back to a11y buffer
-  return await page.evaluate(() => {
-    const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-    if (rows.length) return Array.from(rows).map((r) => r.textContent).join('\n');
-    const live = document.querySelector('#terminal-container .live-region, #terminal-container .xterm-accessibility');
-    return live ? live.textContent : '';
-  });
-}
-
-async function terminalCommand(page, command, marker) {
-  await page.click('#terminal-container');
-  await page.keyboard.type(command);
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(
-    (expected) => Array.from(document.querySelectorAll('#terminal-container .xterm-rows > div'))
-      .some((row) => row.textContent.includes(expected)),
-    marker,
-    { timeout: 30000 },
-  );
-}
-
-function findExportedFile(root, name) {
-  if (!fs.existsSync(root)) return '';
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const path = `${root}/${entry.name}`;
-    if (entry.isDirectory()) {
-      const nested = findExportedFile(path, name);
-      if (nested) return nested;
-    } else if (entry.isFile() && entry.name === name) {
-      return path;
-    }
-  }
-  return '';
-}
-
-// The roost is served over plain HTTP inside the docker network, which is NOT
-// a secure browser context. That is deliberate: the web app supports
-// insecure-origin roosts (pure-JS crypto, guarded randomUUID), and this suite
-// regresses that support — no secure-context-only web API may be load-bearing.
-const browser = await chromium.launch({
-  args: ['--disable-dev-shm-usage', '--no-sandbox'],
-});
-fs.mkdirSync(OUT, { recursive: true });
-let carolSessionID = '';
-
+await fs.mkdir(OUT, { recursive: true });
+const browser = await chromium.launch({ headless: true, args: ['--disable-dev-shm-usage'] });
+let page;
+let stage = 'shared machine and first-run Home';
 try {
-  // ---------- Alice (wing admin), desktop ----------
-  const alice = await newUser(browser, 'alice', { width: 1280, height: 800 });
-  {
-    const p = alice.page;
-    try {
-      await waitWing(p);
-      const wings = await p.locator('#wing-status .wing-box').count();
-      record('alice: dashboard shows shared roost wing', wings >= 1, `${wings} wing box(es)`);
-    } catch (e) {
-      record('alice: dashboard shows shared roost wing', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-dashboard');
+  const alice = await signedIn(browser, 'alice');
+  page = alice.page;
+  await app(page);
+  await paper(page).getByRole('list', { name: 'Get started' }).getByRole('link', { name: 'Start a session' }).waitFor();
+  await nav(page, '#machines').click();
+  const shared = paper(page).locator('.pp-machine:has(.pp-sq-connected)');
+  await shared.waitFor();
+  const wingID = await shared.getAttribute('data-machine');
+  assert.ok(wingID);
+  await shot(page, 'machines-1440');
+  record(stage, true, wingID);
 
-    try {
-      await launchTerminal(p, '/opt/wingthing/eng');
-      record('alice: palette launched terminal in /opt/wingthing/eng', true);
-    } catch (e) {
-      record('alice: palette launched terminal in /opt/wingthing/eng', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-terminal-open');
+  stage = 'administrator filesystem and personal provider policy';
+  await chooseProject(page, ENG);
+  await project(page, SUPPORT).waitFor();
+  await page.keyboard.press('Escape');
+  const aliceRun = await launch(page, ENG);
+  await waitForOutput(page, 'marker=alice-persisted');
+  await waitForOutput(page, 'onboarding=true');
+  await waitForOutput(page, 'CANARY_MODEL_POLICY ok=true saved_model=opus theme=alice-theme');
+  await waitForOutput(page, 'repos_visible=true repos_read_only=true config_read_only=true other_role_denied=true');
+  await command(aliceRun.terminal, 'CANARY_SET_THEME', 'CANARY_SETTINGS_SAVED ok=true');
+  await waitForOutput(page, 'theme=alice-edited');
+  record(stage, true);
 
-    const lock = await waitLock(p);
-    record('alice: E2E identity lock derived (fail-closed path)', lock.ok, `pty-status=${JSON.stringify(lock.status)}`);
+  stage = 'Paper hand back, read-only replay, and takeover';
+  const marker = 'paper-' + crypto.randomBytes(6).toString('hex');
+  await command(aliceRun.terminal, marker);
+  await paper(page).getByRole('button', { name: 'Hand back', exact: true }).click();
+  const messages = paper(page).getByRole('region', { name: 'Messages' });
+  await messages.waitFor();
+  await paper(page).locator('[data-terminal-kicker]').filter({ hasText: /^Read-only/ }).waitFor();
+  await waitForOutput(page, 'ECHO:' + marker, 'session-screen');
+  await openSessions(page);
+  await row(page, aliceRun.route).click();
+  const reattached = await takeOver(page);
+  await waitForOutput(page, 'ECHO:' + marker);
+  await command(reattached, 'paper-reattached');
+  await shot(page, 'takeover-1440');
+  record(stage, true);
 
-    // The Claude-shaped canary reads the same isolated profile path as the real
-    // CLI. Alice must receive her persisted profile through the complete
-    // browser -> roost -> wing -> egg launch path.
-    try {
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) => r.textContent.includes('CANARY_SHELL_READY'));
-        },
-        { timeout: 30000 }
-      );
-      record('alice: agent session reached interactive shell', true);
-    } catch {
-      record('alice: agent session reached interactive shell', false, 'CANARY_SHELL_READY not seen in terminal');
-    }
-    try {
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) => r.textContent.includes('CANARY_PROFILE_READY'));
-        },
-        { timeout: 15000 }
-      );
-      const text = await terminalText(p);
-      const loaded = text.includes('marker=alice-persisted') &&
-        text.includes('dir_ok=true') && text.includes('onboarding=true') &&
-        !text.includes('CANARY_PROFILE_EMPTY');
-      record('alice: existing Claude profile is loaded from her isolated home', loaded,
-        loaded ? '' : text.slice(0, 300));
-    } catch (e) {
-      record('alice: existing Claude profile is loaded from her isolated home', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-terminal-agent-output');
-    {
-      const text = await terminalText(p);
-      record('alice: deployment model policy reaches the isolated session without replacing preferences',
-        text.includes('CANARY_MODEL_POLICY ok=true saved_model=opus theme=alice-theme'));
-      record('alice: browser session enforces the administrator egg filesystem policy',
-        text.includes('CANARY_FS_POLICY repos_visible=true repos_read_only=true config_read_only=true other_role_denied=true'));
-    }
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await command(reattached, 'paper-resized');
+  await page.setViewportSize({ width: 1440, height: 900 });
 
-    try {
-      await p.click('#terminal-container');
-      await p.keyboard.type('echo INPUT_ROUNDTRIP_$(id -un)');
-      await p.keyboard.press('Enter');
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) => r.textContent.includes('INPUT_ROUNDTRIP_'));
-        },
-        { timeout: 15000 }
-      );
-      record('alice: terminal input/output round trip', true);
-    } catch (e) {
-      record('alice: terminal input/output round trip', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-terminal-roundtrip');
-    await p.keyboard.type('CANARY_SET_THEME');
-    await p.keyboard.press('Enter');
-    try {
-      await p.waitForFunction(() => Array.from(document.querySelectorAll('#terminal-container .xterm-rows > div'))
-        .some((row) => row.textContent.includes('CANARY_SETTINGS_SAVED ok=true')), null, { timeout: 15000 });
-      record('alice: personal settings can be changed inside the isolated session', true);
-    } catch (e) {
-      record('alice: personal settings can be changed inside the isolated session', false, String(e).slice(0, 200));
-    }
+  stage = 'membership and forbidden project paths';
+  const bob = await signedIn(browser, 'bob');
+  page = bob.page;
+  await app(page);
+  const bobRun = await launch(page, ENG, SUPPORT);
+  await waitForOutput(page, 'CANARY_PROFILE_EMPTY dir_ok=true');
+  await waitForOutput(page, 'CANARY_MODEL_POLICY ok=true');
+  await command(bobRun.terminal, 'engineering');
+  const carol = await signedIn(browser, 'carol', 390);
+  page = carol.page;
+  await app(page);
+  await nav(page, '#machines').click();
+  await paper(page).locator(`.pp-machine[data-machine="${wingID}"] .pp-sq-connected`).waitFor();
+  await shot(page, 'machines-390');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const carolRun = await launch(page, SUPPORT, ENG);
+  await command(carolRun.terminal, 'support');
+  await openSessions(bob.page);
+  await row(bob.page, bobRun.route).waitFor();
+  assert.equal(await row(bob.page, carolRun.route).count(), 0);
+  await app(bob.page, carolRun.route);
+  await paper(bob.page).getByRole('heading', { name: 'This session is not listed' }).waitFor();
+  assert.equal(await paper(bob.page).getByRole('button', { name: 'Take over', exact: true }).count(), 0);
+  record(stage, true);
 
-    // resize goes through the authenticated tunnel now — exercise it
-    try {
-      await p.setViewportSize({ width: 1100, height: 700 });
-      await p.waitForTimeout(1500);
-      await p.setViewportSize({ width: 1280, height: 800 });
-      await p.waitForTimeout(1500);
-      record('alice: viewport resize (pty.resize via tunnel)', true);
-    } catch (e) {
-      record('alice: viewport resize (pty.resize via tunnel)', false, String(e).slice(0, 200));
-    }
+  stage = 'explicit stop and fresh inventory';
+  page = alice.page;
+  const survivor = await launch(page, ENG);
+  assert.notEqual(survivor.route, aliceRun.route);
+  await paper(page).locator(`.pp-side-squares a[href="#machine/${wingID}"]`).click();
+  const sessionID = decodeURIComponent(aliceRun.route.split('/').at(-1));
+  const target = paper(page).locator(`[data-engine="machine"] .wd-session-row[data-sid="${sessionID}"]`);
+  const stop = target.getByRole('button', { name: /^Stop / });
+  await stop.click();
+  await stop.filter({ hasText: 'Confirm stop' }).click();
+  await target.waitFor({ state: 'detached' });
+  await openSessions(page);
+  await row(page, survivor.route).waitFor();
+  await row(page, aliceRun.route).waitFor({ state: 'detached' });
 
-    // detach and reattach — replay path
-    try {
-      await p.click('#home-btn');
-      await p.waitForSelector('#home-section', { state: 'visible', timeout: 10000 });
-      await p.waitForTimeout(1500);
-      await shot(p, 'alice-home-after-detach');
-      const tab = p.locator('#session-tabs .session-tab').first();
-      await tab.waitFor({ state: 'visible', timeout: 10000 });
-      await tab.click();
-      await p.waitForSelector('#terminal-section', { state: 'visible', timeout: 15000 });
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) => r.textContent.includes('INPUT_ROUNDTRIP_'));
-        },
-        { timeout: 20000 }
-      );
-      record('alice: detach + reattach replays scrollback', true);
-    } catch (e) {
-      record('alice: detach + reattach replays scrollback', false, String(e).slice(0, 200));
-    }
-    try {
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) =>
-            r.textContent.includes('CANARY_MODEL_POLICY ok=true saved_model=opus theme=alice-edited'));
-        },
-        null,
-        { timeout: 20000 }
-      );
-      record('alice: reconnect retains updated personal preferences with host model policy', true);
-    } catch (e) {
-      record('alice: reconnect retains updated personal preferences with host model policy',
-        false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-reattach');
+  // Wait for another live session in a new context before asserting absence.
+  // This proves the post-stop inventory has arrived without using a local cache.
+  const reopened = await signedIn(browser, 'alice');
+  page = reopened.page;
+  await app(page, '#sessions');
+  await row(page, survivor.route).waitFor();
+  assert.equal(await row(page, aliceRun.route).count(), 0);
+  await app(page, aliceRun.route);
+  await paper(page).getByRole('heading', { name: 'This session is not listed' }).waitFor();
+  await shot(page, 'stopped-1440');
+  const replacement = await launch(page, ENG);
+  assert.notEqual(replacement.route, aliceRun.route);
+  await waitForOutput(page, 'marker=alice-persisted');
+  await waitForOutput(page, 'CANARY_MODEL_POLICY ok=true saved_model=opus theme=alice-edited');
+  record(stage, true, aliceRun.route);
 
-    // Audit is enabled for this roost. Exercise browser-Back cleanup for both
-    // keylog and replay so hidden overlays cannot retain xterm instances,
-    // playback timers, or late stream callbacks.
-    try {
-      await p.click('#home-btn');
-      await p.waitForSelector('#home-section', { state: 'visible', timeout: 10000 });
-      await p.locator('#wing-status .wing-box').first().click();
-      await p.waitForSelector('#wing-detail-section', { state: 'visible', timeout: 10000 });
-      const keylog = p.locator('.wd-session-row .wd-keylog-btn').first();
-      await keylog.waitFor({ state: 'visible', timeout: 10000 });
-      await keylog.click();
-      await p.waitForSelector('#audit-overlay', { state: 'visible', timeout: 10000 });
-      await p.evaluate(() => history.back());
-      await p.waitForSelector('#audit-overlay', { state: 'hidden', timeout: 10000 });
-      await p.waitForTimeout(500);
-      const keylogClosed = await p.evaluate(() => {
-        const overlay = document.getElementById('audit-overlay');
-        return !overlay._auditTerm && !overlay._playTimer &&
-          document.getElementById('audit-download').style.display === 'none' &&
-          document.getElementById('audit-play').style.display === '' &&
-          document.getElementById('audit-speed').style.display === '';
-      });
-      record('alice: browser Back fully cleans up audit keylog', keylogClosed);
+  stage = 'account, enrolled organization, and MCP consent';
+  page = alice.page;
+  await checkAccount(page, 'alice@example.com');
+  await carol.page.setViewportSize({ width: 390, height: 844 });
+  await checkAccount(carol.page, 'carol@example.com');
+  const orgs = await alice.ctx.request.get(BASE + '/api/orgs');
+  assert.ok(orgs.ok());
+  assert.ok((await orgs.json()).some(org => org.slug === 'example'));
+  await testMCPBrowserConsent(alice);
+  record(stage, true);
 
-      const replay = p.locator('.wd-session-row .wd-replay-btn').first();
-      await replay.waitFor({ state: 'visible', timeout: 10000 });
-      await replay.click();
-      await p.waitForSelector('#audit-overlay', { state: 'visible', timeout: 10000 });
-      await p.waitForFunction(() => document.getElementById('audit-play').textContent !== 'loading...', null, { timeout: 10000 });
-      const replayButton = p.locator('#audit-play');
-      if (await replayButton.isEnabled()) {
-        await replayButton.click();
-        await p.waitForTimeout(100);
-      }
-      await p.evaluate(() => history.back());
-      await p.waitForSelector('#audit-overlay', { state: 'hidden', timeout: 10000 });
-      const replayClosed = await p.evaluate(() => {
-        const overlay = document.getElementById('audit-overlay');
-        return !overlay._auditTerm && !overlay._playTimer;
-      });
-      record('alice: browser Back disposes audit replay and playback timer', replayClosed);
-    } catch (e) {
-      record('alice: audit overlay browser-Back lifecycle', false, String(e).slice(0, 200));
-    }
-
-    // account page: in roost mode the org section is hidden BY DESIGN
-    // (the roost is the org) — assert the page renders and stays hidden.
-    try {
-      await p.keyboard.press('Escape').catch(() => {});
-      await p.evaluate(() => { location.hash = '#account'; });
-      await p.waitForSelector('#ac-passkey-list', { timeout: 15000 });
-      const orgCards = await p.locator('.ac-org-card').count();
-      const createOrg = await p.locator('#ac-create-toggle').count();
-      record('alice: account renders; org section hidden in roost mode', orgCards === 0 && createOrg === 0,
-        `org cards=${orgCards} create-org buttons=${createOrg}`);
-    } catch (e) {
-      record('alice: account renders; org section hidden in roost mode', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-account-org');
-
-    try {
-      await testMCPBrowserConsent(alice);
-    } catch (e) {
-      record('alice: MCP browser consent round trip in org mode', false, String(e).slice(0, 200));
-    }
+  stage = 'enrollment rejects a previously authenticated outsider';
+  const dave = await signedIn(browser, 'dave');
+  page = dave.page;
+  for (const path of ['/api/app/me', '/api/app/wings']) {
+    const response = await dave.ctx.request.get(BASE + path);
+    assert.equal(response.status(), 401, path);
   }
-
-  // ---------- Alice, mobile ----------
-  {
-    const m = await newUser(browser, 'alice', { width: 390, height: 844 });
-    const p = m.page;
-    try {
-      await waitWing(p);
-      record('alice-mobile: dashboard renders', true);
-    } catch (e) {
-      record('alice-mobile: dashboard renders', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-mobile-dashboard');
-    try {
-      await p.evaluate(() => { location.hash = '#account'; });
-      await p.waitForSelector('#ac-passkey-list', { timeout: 15000 });
-      record('alice-mobile: account page renders', true);
-    } catch (e) {
-      record('alice-mobile: account page renders', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'alice-mobile-account');
-    await m.ctx.close();
-  }
-
-  // ---------- Bob (eng member), desktop ----------
-  const bob = await newUser(browser, 'bob', { width: 1280, height: 800 });
-  {
-    const p = bob.page;
-    try {
-      await waitWing(p);
-      record('bob: sees shared roost wing', true);
-    } catch (e) {
-      record('bob: sees shared roost wing', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'bob-dashboard');
-
-    try {
-      await launchTerminal(p, '/opt/wingthing/eng');
-      const lock = await waitLock(p);
-      record('bob: member terminal in own role path works', lock.ok, `pty-status=${JSON.stringify(lock.status)}`);
-    } catch (e) {
-      record('bob: member terminal in own role path works', false, String(e).slice(0, 200));
-    }
-    try {
-      await p.waitForFunction(
-        () => {
-          const rows = document.querySelectorAll('#terminal-container .xterm-rows > div');
-          return Array.from(rows).some((r) => r.textContent.includes('CANARY_PROFILE_'));
-        },
-        { timeout: 15000 }
-      );
-      const text = await terminalText(p);
-      const isolated = text.includes('CANARY_PROFILE_EMPTY') && text.includes('dir_ok=true') &&
-        !text.includes('alice-persisted');
-      record('bob: distinct identity cannot inherit Alice Claude profile', isolated,
-        isolated ? '' : text.slice(0, 300));
-    } catch (e) {
-      record('bob: distinct identity cannot inherit Alice Claude profile', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'bob-terminal-eng');
-    {
-      const text = await terminalText(p);
-      record('bob: fresh user receives deployment model policy without Alice preferences',
-        text.includes('CANARY_MODEL_POLICY ok=true saved_model= theme=') && !text.includes('alice-theme'));
-    }
-
-    // ACL: bob is NOT a member of /opt/wingthing/support
-    try {
-      await p.click('#home-btn').catch(() => {});
-      await p.waitForTimeout(1000);
-      await p.keyboard.press('ControlOrMeta+k');
-      await p.waitForSelector('#palette-search', { state: 'visible', timeout: 10000 });
-      await p.fill('#palette-search', '/opt/wingthing/support');
-      await p.waitForTimeout(1500);
-      await p.keyboard.press('Enter');
-      await p.waitForTimeout(5000);
-      const text = await terminalText(p);
-      const denied = !text.includes('support marker') &&
-        !(await p.locator('#terminal-section').isVisible().catch(() => false) &&
-          (await waitLock(p).then((l) => l.ok).catch(() => false)) &&
-          (text.includes('CANARY_SHELL_READY') && text.includes('cwd=/opt/wingthing/support')));
-      record('bob: non-member path denied or clamped (ACL)', denied, denied ? '' : 'bob got a live session in support path');
-    } catch (e) {
-      record('bob: non-member path denied or clamped (ACL)', true, 'launch refused: ' + String(e).slice(0, 120));
-    }
-    await shot(p, 'bob-support-acl');
-  }
-
-  // ---------- Carol (support member), desktop feature flow ----------
-  const carol = await newUser(browser, 'carol', { width: 1280, height: 800 });
-  {
-    const p = carol.page;
-    try {
-      await waitWing(p);
-      await launchTerminal(p, '/opt/wingthing/support');
-      const lock = await waitLock(p);
-      const active = p.locator('#session-tabs .session-tab.active');
-      await active.waitFor({ state: 'visible', timeout: 15000 });
-      carolSessionID = await active.getAttribute('data-sid') || '';
-      record('carol: support member launches an owned support session', lock.ok && !!carolSessionID,
-        `session=${carolSessionID || '(missing)'}`);
-    } catch (e) {
-      record('carol: support member launches an owned support session', false, String(e).slice(0, 200));
-    }
-
-    try {
-      const tab = p.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"]`);
-      await tab.hover();
-      await tab.locator('.session-rename-btn').click();
-      await tab.locator('.session-name-input').fill('support-night-review');
-      await tab.locator('.session-name-input').press('Enter');
-      await p.waitForFunction((sessionID) => {
-        const candidate = document.querySelector(`#session-tabs .session-tab[data-sid="${sessionID}"] .tab-label`);
-        return candidate && candidate.textContent === 'support-night-review';
-      }, carolSessionID, { timeout: 10000 });
-      await p.reload({ waitUntil: 'domcontentloaded' });
-      await p.waitForSelector(`#session-tabs .session-tab[data-sid="${carolSessionID}"] .tab-label`, { timeout: 20000 });
-      const persisted = await p.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"] .tab-label`).textContent();
-      record('carol: session name persists across a full reload', persisted === 'support-night-review', persisted || '');
-    } catch (e) {
-      record('carol: session name persists across a full reload', false, String(e).slice(0, 200));
-    }
-
-    try {
-      const tab = p.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"]`);
-      await tab.click();
-      await p.waitForSelector('#terminal-section', { state: 'visible', timeout: 15000 });
-      await waitLock(p);
-      await p.click('#canvas-toggle-btn');
-      await p.waitForSelector('#canvas-section', { state: 'visible', timeout: 15000 });
-      await p.waitForFunction(() => Array.from(document.querySelectorAll('.canvas-terminal-title'))
-        .some((title) => title.textContent.includes('support-night-review')), null, { timeout: 15000 });
-      record('carol: multi-session canvas exposes the durable session name', true);
-      await shot(p, 'carol-named-canvas');
-      await p.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"]`).click();
-      await p.waitForSelector('#terminal-section', { state: 'visible', timeout: 15000 });
-      const relock = await waitLock(p);
-      if (!relock.ok) throw new Error(`canvas return did not relock: ${relock.status}`);
-      await p.waitForTimeout(500);
-    } catch (e) {
-      record('carol: multi-session canvas exposes the durable session name', false, String(e).slice(0, 200));
-    }
-
-    try {
-      await terminalCommand(p, 'CANARY_PREVIEW', 'CANARY_PREVIEW_WRITTEN ok=true');
-      await p.waitForSelector('#preview-panel', { state: 'visible', timeout: 15000 });
-      await p.click('#preview-close-btn');
-      await p.waitForSelector('#preview-panel', { state: 'hidden', timeout: 10000 });
-      const available = await p.locator('#preview-toggle-btn').isVisible();
-      await p.click('#preview-toggle-btn');
-      await p.waitForSelector('#preview-panel', { state: 'visible', timeout: 10000 });
-      await p.waitForFunction(() => document.getElementById('preview-iframe').srcdoc.includes('Support preview'), null,
-        { timeout: 5000 });
-      const restored = await p.locator('#preview-iframe').evaluate((frame) =>
-        frame.srcdoc.includes('Support preview') && frame.srcdoc.includes('Session preview can be reopened'));
-      record('carol: closed session preview remains available and reopens', available && restored,
-        `toggle_visible=${available} content_restored=${restored}`);
-      await shot(p, 'carol-preview-reopened');
-    } catch (e) {
-      record('carol: closed session preview remains available and reopens', false, String(e).slice(0, 200));
-    }
-
-    try {
-      await p.click('#preview-close-btn').catch(() => {});
-      await terminalCommand(p, 'CANARY_COPY_LINES', 'COPY_END');
-      await p.evaluate(() => {
-        window.__wingthingCopiedText = '';
-        document.execCommand = function(command) {
-          if (command === 'copy') window.__wingthingCopiedText = document.activeElement.value;
-          return command === 'copy';
-        };
-      });
-      const rows = p.locator('#terminal-container .xterm-rows > div');
-      const contents = await rows.allTextContents();
-      const firstIndex = contents.findIndex((line) => line.includes('  indented value'));
-      const secondIndex = contents.findIndex((line) => line.includes('second value'));
-      if (firstIndex < 0 || secondIndex < 0) throw new Error('copy fixture rows not visible');
-      const firstBox = await rows.nth(firstIndex).boundingBox();
-      const secondBox = await rows.nth(secondIndex).boundingBox();
-      if (!firstBox || !secondBox) throw new Error('copy fixture rows have no layout box');
-      await p.mouse.move(firstBox.x + 2, firstBox.y + firstBox.height / 2);
-      await p.mouse.down();
-      await p.mouse.move(secondBox.x + 112, secondBox.y + secondBox.height / 2, { steps: 8 });
-      await p.mouse.up();
-      await p.waitForFunction(() => !document.getElementById('terminal-copy-btn').disabled, null, { timeout: 5000 });
-      await p.click('#terminal-copy-btn');
-      const copied = await p.evaluate(() => window.__wingthingCopiedText);
-      record('carol: clean copy preserves indentation and removes terminal line padding',
-        copied === '  indented value\nsecond value', JSON.stringify(copied));
-    } catch (e) {
-      record('carol: clean copy preserves indentation and removes terminal line padding', false, String(e).slice(0, 200));
-    }
-
-    try {
-      await p.click('#session-files-btn');
-      await p.setInputFiles('#session-upload-input', [
-        { name: SUPPORT_TEXT_NAME, mimeType: 'text/plain', buffer: SUPPORT_TEXT_BYTES },
-        { name: 'support-image.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex') },
-      ]);
-      await p.waitForFunction(() => document.getElementById('session-files-status').textContent.includes('added support-image.png at '), null,
-        { timeout: 30000 });
-      const resolvedPath = await p.inputValue('#session-file-path');
-      record('carol: text and image upload through the browser uses the policy-resolved data path',
-        resolvedPath === '/opt/wingthing/support/support-image.png', resolvedPath);
-
-      await p.fill('#session-file-path', `/opt/wingthing/support/${SUPPORT_TEXT_NAME}`);
-      const downloadPromise = p.waitForEvent('download', { timeout: 30000 });
-      await p.click('#session-download-btn');
-      const download = await downloadPromise;
-      const stream = await download.createReadStream();
-      const parts = [];
-      for await (const part of stream) parts.push(part);
-      const downloaded = Buffer.concat(parts);
-      record('carol: browser download returns the uploaded file with exact bytes',
-        download.suggestedFilename() === SUPPORT_TEXT_NAME && downloaded.equals(SUPPORT_TEXT_BYTES),
-        `${download.suggestedFilename()} sha256=${crypto.createHash('sha256').update(downloaded).digest('hex')}`);
-
-      await p.selectOption('#session-export-target', 'isolated-review');
-      await p.click('#session-export-btn');
-      await p.waitForFunction(() => /^(copied|copy failed:)/.test(document.getElementById('session-files-status').textContent), null,
-        { timeout: 30000 });
-      const exportStatus = await p.locator('#session-files-status').textContent();
-      if (exportStatus !== `copied ${SUPPORT_TEXT_NAME} to isolated-review`) throw new Error(exportStatus || 'export had no result');
-      const exportedPath = findExportedFile(`${OUT}/exports`, SUPPORT_TEXT_NAME);
-      const exported = exportedPath ? fs.readFileSync(exportedPath) : Buffer.alloc(0);
-      record('carol: browser export copies into the isolated per-owner folder',
-        exported.equals(SUPPORT_TEXT_BYTES), exportedPath || 'export missing');
-      await shot(p, 'carol-session-files');
-    } catch (e) {
-      record('carol: browser upload, download, and isolated export flow', false, String(e).slice(0, 240));
-    }
-  }
-
-  // Owner/admin and other members can observe only the actions the backend will allow.
-  try {
-    await alice.page.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-    await alice.page.waitForSelector(`#session-tabs .session-tab[data-sid="${carolSessionID}"]`, { timeout: 20000 });
-    const adminRename = await alice.page.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"] .session-rename-btn`).count();
-    record('admin: another user session does not expose rename', adminRename === 0, `rename buttons=${adminRename}`);
-    const foreignCard = alice.page.locator(`#sessions-list .egg-box[data-sid="${carolSessionID}"]`);
-    await foreignCard.waitFor({ state: 'visible', timeout: 20000 });
-    await foreignCard.locator('.box-menu-btn').click();
-    await alice.page.waitForSelector('#detail-egg-delete', { state: 'visible', timeout: 10000 });
-    record('admin: inventory preserves allowed inspection and stop while rename and fork remain owner-only',
-      await foreignCard.locator('.box-menu-btn, .egg-delete').count() === 2 &&
-      await alice.page.locator('#detail-dialog .session-fork-btn').count() === 0);
-    await alice.page.click('#detail-backdrop', { position: { x: 8, y: 8 } });
-  } catch (e) {
-    record('admin: another user session does not expose rename', false, String(e).slice(0, 200));
-  }
-  try {
-    await bob.page.goto(BASE + `/app/#s/${carolSessionID}`, { waitUntil: 'domcontentloaded' });
-    await bob.page.waitForTimeout(3000);
-    const visible = await bob.page.locator(`#session-tabs .session-tab[data-sid="${carolSessionID}"]`).count();
-    const filesVisible = await bob.page.locator('#session-files-btn').isVisible().catch(() => false);
-    record('bob: another member cannot discover or open Carol session file actions', visible === 0 && !filesVisible,
-      `session tabs=${visible} files_visible=${filesVisible}`);
-  } catch (e) {
-    record('bob: another member cannot discover or open Carol session file actions', true, 'deep link refused');
-  }
-
-  try {
-    const p = carol.page;
-    await p.click('#home-btn');
-    const card = p.locator(`#sessions-list .egg-box[data-sid="${carolSessionID}"]`);
-    await card.waitFor({ state: 'visible', timeout: 20000 });
-    // Home is the v0.147.0 inventory: a terminal thumbnail, the name and agent,
-    // details and stop, in the saved order, with no search or filter controls.
-    record('carol: Home shows the named session with its terminal thumbnail',
-      (await card.locator('.egg-label').textContent()).startsWith('support-night-review') &&
-      await card.locator('.egg-preview img').count() === 1 &&
-      await card.locator('.box-menu-btn, .egg-delete').count() === 2 &&
-      await p.locator('#session-inventory-search, #session-inventory-agent').count() === 0);
-    const dots = await p.locator('#session-tabs .session-tab .tab-dot').evaluateAll((els) => els.map((el) => el.className));
-    record('carol: sidebar dots show connection, not agent activity',
-      dots.length > 0 && dots.every((name) => /dot-(detached|live|offline|attention)/.test(name) && !/agent-status/.test(name)), JSON.stringify(dots));
-    await shot(p, 'carol-inventory');
-  } catch (e) {
-    record('carol: Home inventory', false, String(e).slice(0, 200));
-  }
-
-  // ---------- Carol (support member), mobile ----------
-  {
-    const m = await newUser(browser, 'carol', { width: 390, height: 844 });
-    const p = m.page;
-    try {
-      await waitWing(p);
-      record('carol-mobile: dashboard renders with shared wing', true);
-    } catch (e) {
-      record('carol-mobile: dashboard renders with shared wing', false, String(e).slice(0, 200));
-    }
-    await shot(p, 'carol-mobile-dashboard');
-    await m.ctx.close();
-  }
-
-  // ---------- API-level org sanity via alice's session ----------
-  {
-    const resp = await alice.ctx.request.get(BASE + '/api/orgs');
-    let orgs = [];
-    try { orgs = await resp.json(); } catch {}
-    const example = Array.isArray(orgs) ? orgs.find((o) => o.slug === 'example') : null;
-    record('api: /api/orgs returns org example for alice', !!example, JSON.stringify(orgs).slice(0, 200));
-  }
-
-  // ---------- Enrollment negative control ----------
-  {
-    const dave = await newUser(browser, 'dave', { width: 1280, height: 800 });
-    const resp = await dave.ctx.request.get(BASE + '/api/app/me');
-    record('outsider: pre-existing cookie cannot bypass roost enrollment', resp.status() === 401,
-      `status=${resp.status()}`);
-    const errorsBeforePageLoad = results.consoleErrors.length;
-    await dave.page.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-    await dave.page.waitForTimeout(1000);
-    const outsiderConsoleErrors = results.consoleErrors.slice(errorsBeforePageLoad);
-    if (outsiderConsoleErrors.length === 1 &&
-        outsiderConsoleErrors[0].who === 'dave' &&
-        outsiderConsoleErrors[0].text.includes('401 (Unauthorized)')) {
-      outsiderConsoleErrors[0].expected = true;
-    }
-    const wingCount = await dave.page.locator('#wing-status .wing-box').count();
-    record('outsider: private roost wing inventory is hidden', wingCount === 0,
-      `${wingCount} wing box(es)`);
-    await dave.ctx.close();
-  }
-
-  // ---------- End-session lifecycle ----------
-  {
-    const p = alice.page;
-    await p.goto(BASE + '/app/', { waitUntil: 'domcontentloaded' });
-    const tab = p.locator('#session-tabs .session-tab').first();
-    try {
-      await tab.waitFor({ state: 'visible', timeout: 15000 });
-      const endedSessionID = await tab.getAttribute('data-sid');
-      await tab.click();
-      await p.waitForSelector('#session-close-btn', { state: 'visible', timeout: 15000 });
-      await p.click('#session-close-btn');
-      await p.click('#session-close-btn');
-      await p.waitForFunction((sessionID) => !Array.from(document.querySelectorAll('#session-tabs .session-tab'))
-        .some((candidate) => candidate.dataset.sid === sessionID), endedSessionID, { timeout: 15000 });
-      // A reload proves the wing's durable session inventory agrees; another
-      // user's visible session must not make this assertion fail.
-      await p.waitForTimeout(1000);
-      await p.reload({ waitUntil: 'domcontentloaded' });
-      await p.waitForSelector('#wing-status .wing-box', { timeout: 15000 });
-      await p.waitForTimeout(1500);
-      const restored = await p.locator('#session-tabs .session-tab').evaluateAll(
-        (candidates, sessionID) => candidates.some((candidate) => candidate.dataset.sid === sessionID), endedSessionID);
-      if (restored) throw new Error(`ended session ${endedSessionID} returned after reload`);
-      record('alice: end-session removes the durable terminal from the UI', true);
-      await launchTerminal(p, '/opt/wingthing/eng');
-      const lock = await waitLock(p);
-      await p.waitForFunction(() => Array.from(document.querySelectorAll('#terminal-container .xterm-rows > div'))
-        .some((row) => row.textContent.includes('CANARY_MODEL_POLICY')), null, { timeout: 15000 });
-      const text = await terminalText(p);
-      record('alice: new session after exit preserves onboarding and preferences and reapplies host model policy',
-        lock.ok && text.includes('marker=alice-persisted') && text.includes('onboarding=true') &&
-        text.includes('CANARY_MODEL_POLICY ok=true saved_model=opus theme=alice-edited'));
-    } catch (e) {
-      record('alice: end-session removes the durable terminal from the UI', false, String(e).slice(0, 200));
-    }
-  }
-
-  await alice.ctx.close();
-  await bob.ctx.close();
-  await carol.ctx.close();
+  const rejected = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/app/me' && response.status() === 401);
+  await app(page, '#machines');
+  await rejected;
+  assert.equal(await paper(page).locator('.pp-machine').count(), 0);
+  record(stage, true);
+} catch (error) {
+  record(stage, false, error.stack || String(error));
+  if (page && !page.isClosed()) await shot(page, 'failure').catch(() => {});
 } finally {
   await browser.close();
-  fs.mkdirSync(OUT, { recursive: true });
-  const failed = results.steps.filter((s) => !s.ok).length;
-  const unexpectedConsoleErrors = results.consoleErrors.filter((error) => !error.expected);
   results.summary = {
     total: results.steps.length,
-    failed,
-    unexpectedConsoleErrors: unexpectedConsoleErrors.length,
+    failed: results.steps.filter(step => !step.ok).length,
+    unexpectedConsoleErrors: results.consoleErrors.filter(error => !error.expected).length,
     pageErrors: results.pageErrors.length,
     failedRequests: results.failedRequests.length,
   };
-  fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 2));
-  console.log(`\n${results.steps.length - failed}/${results.steps.length} steps passed; ` +
-    `${unexpectedConsoleErrors.length} unexpected console error(s), ` +
-    `${results.pageErrors.length} page error(s), ${results.failedRequests.length} failed request(s)`);
-  process.exit(failed || unexpectedConsoleErrors.length || results.pageErrors.length || results.failedRequests.length ? 1 : 0);
+  await fs.writeFile(`${OUT}/results.json`, JSON.stringify(results, null, 2) + '\n');
+  console.log(JSON.stringify(results.summary));
+  if (Object.entries(results.summary).some(([key, count]) => key !== 'total' && count)) process.exitCode = 1;
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/onboarding"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestSetupStructuredDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var agents []onboarding.Agent
-	if err := json.Unmarshal(out.Bytes(), &agents); err != nil || len(agents) != 2 {
+	if err := json.Unmarshal(out.Bytes(), &agents); err != nil || len(agents) != len(agent.Definitions()) {
 		t.Fatalf("structured detection: %s %v", out.String(), err)
 	}
 }

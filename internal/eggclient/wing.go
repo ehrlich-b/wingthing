@@ -86,24 +86,35 @@ func ReapDeadEggs(cfg *config.Config) {
 		if !e.IsDir() {
 			continue
 		}
-		dir := filepath.Join(eggsDir, e.Name())
-		pidPath := filepath.Join(dir, "egg.pid")
-		data, err := os.ReadFile(pidPath)
-		if err != nil {
-			// No pid file — stale dir, clean up
-			CleanEggDir(dir)
+		if err := ValidateSessionID(e.Name()); err != nil {
 			continue
 		}
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		guard, err := lockEggLaunch(cfg, e.Name(), true)
 		if err != nil {
-			CleanEggDir(dir)
 			continue
 		}
-		if !procinfo.OwnedProcessIsAlive(pid) {
-			// Dead process
-			log.Printf("egg: reaping dead egg %s (pid %d)", e.Name(), pid)
-			CleanEggDir(dir)
-		}
+		reapEggDir(filepath.Join(eggsDir, e.Name()))
+		_ = guard.Close()
+	}
+}
+
+func reapEggDir(dir string) {
+	pidPath := filepath.Join(dir, "egg.pid")
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		// No pid file — stale dir, clean up
+		CleanEggDir(dir)
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		CleanEggDir(dir)
+		return
+	}
+	if !procinfo.OwnedProcessIsAlive(pid) {
+		// Dead process
+		log.Printf("egg: reaping dead egg %s (pid %d)", filepath.Base(dir), pid)
+		CleanEggDir(dir)
 	}
 }
 

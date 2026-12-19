@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,17 +24,17 @@ import (
 
 // AttachRemoteIO keeps terminal ownership in this process while independently
 // replacing lost SSH forwards. The saved profile is copied once, never reloaded.
-func AttachRemoteIO(ctx context.Context, remote config.Remote, session string, input io.Reader, output, diagnostic io.Writer, options egg.AttachOptions, transport sshcontrol.Transport) (bool, error) {
+func AttachRemoteIO(ctx context.Context, remote config.Remote, session string, input io.Reader, output, diagnostic io.Writer, options egg.AttachOptions, transport sshcontrol.Transport, pinned ...bool) (bool, error) {
 	if input == nil {
 		input = strings.NewReader("")
 	}
 	if output == nil {
 		output = io.Discard
 	}
-	return attachRemoteIO(ctx, remote, session, input, output, diagnostic, options, transport, reconnectWait)
+	return attachRemoteIO(ctx, remote, session, input, output, diagnostic, options, transport, reconnectWait, pinned...)
 }
 
-func attachRemoteIO(ctx context.Context, remote config.Remote, session string, input io.Reader, output, diagnostic io.Writer, options egg.AttachOptions, transport sshcontrol.Transport, pause reconnectPause) (bool, error) {
+func attachRemoteIO(ctx context.Context, remote config.Remote, session string, input io.Reader, output, diagnostic io.Writer, options egg.AttachOptions, transport sshcontrol.Transport, pause reconnectPause, pinned ...bool) (bool, error) {
 	return attachReconnectingIO(ctx, session, input, output, diagnostic, options, func(ctx context.Context, id string, exact bool, opts egg.AttachOptions) (SessionStream, error) {
 		if remote.ControlSocket == "" {
 			return openSSHAttachment(ctx, remote, transport.SSHPath, AttachmentRequest{Session: id, Exact: exact, Options: opts})
@@ -48,7 +49,7 @@ func attachRemoteIO(ctx context.Context, remote config.Remote, session string, i
 			return nil, err
 		}
 		return &remoteAttachStream{SessionStream: stream, close: func() { stream.Close(); conn.Close() }}, nil
-	}, pause)
+	}, pause, len(pinned) > 0 && pinned[0])
 }
 
 type remoteAttachStream struct {
@@ -60,6 +61,16 @@ func (s *remoteAttachStream) Close() error { s.close(); return nil }
 
 type reconnectOpen func(context.Context, string, bool, egg.AttachOptions) (SessionStream, error)
 type reconnectPause func(context.Context, time.Duration) error
+
+// AttachReconnectingIO keeps the terminal attached while open replaces a lost
+// stream. Once a session is accepted, open receives its full ID on every retry.
+func AttachReconnectingIO(ctx context.Context, id string, input io.Reader, output io.Writer, opts egg.AttachOptions, open func(context.Context, string, bool, egg.AttachOptions) (SessionStream, error)) (bool, error) {
+	diagnostic, _ := ctx.Value(attachDiagnosticsKey{}).(io.Writer)
+	if diagnostic == nil {
+		diagnostic = os.Stderr
+	}
+	return attachReconnectingIO(ctx, id, input, output, diagnostic, opts, open, reconnectWait)
+}
 
 func reconnectWait(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
@@ -103,7 +114,7 @@ type reconnectStream struct {
 	attemptCancel context.CancelFunc
 }
 
-func attachReconnectingIO(ctx context.Context, id string, input io.Reader, output, diagnostic io.Writer, opts egg.AttachOptions, open reconnectOpen, pause reconnectPause) (bool, error) {
+func attachReconnectingIO(ctx context.Context, id string, input io.Reader, output, diagnostic io.Writer, opts egg.AttachOptions, open reconnectOpen, pause reconnectPause, pinned ...bool) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if diagnostic == nil {
@@ -114,7 +125,11 @@ func attachReconnectingIO(ctx context.Context, id string, input io.Reader, outpu
 	return AttachStreamIO(WithAttachDiagnostics(ctx, diagnostic), id, input, output, opts, func(ctx context.Context, opts egg.AttachOptions) (SessionStream, error) {
 		s.ctx, s.cancel = context.WithCancel(ctx)
 		s.opts = opts
-		if err := s.connect(ctx, false); err != nil {
+		// Generated runtime IDs are sixteen hexadecimal characters. Selected rows
+		// also carry an explicit pin, including older IDs of other shapes.
+		_, hexErr := hex.DecodeString(id)
+		exact := len(id) == 16 && hexErr == nil || len(pinned) > 0 && pinned[0]
+		if err := s.connect(ctx, exact); err != nil {
 			return nil, err
 		}
 		return s, nil

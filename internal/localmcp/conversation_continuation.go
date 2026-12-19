@@ -10,16 +10,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/cmdutil"
 	"github.com/ehrlich-b/wingthing/internal/config"
 	"github.com/ehrlich-b/wingthing/internal/daemonctl"
 	"github.com/ehrlich-b/wingthing/internal/egg"
 	"github.com/ehrlich-b/wingthing/internal/eggclient"
+	"github.com/ehrlich-b/wingthing/internal/lineio"
 	"github.com/ehrlich-b/wingthing/internal/sessionrole"
 	"github.com/ehrlich-b/wingthing/internal/store"
 	"github.com/ehrlich-b/wingthing/internal/wingpolicy"
@@ -65,21 +68,34 @@ func archivedCoordinatorModel(dir string) string {
 		return ""
 	}
 	defer cmdutil.CloseWithLog("coordinator transcript gzip", reader)
-	scanner := bufio.NewScanner(io.LimitReader(reader, 16<<20))
-	scanner.Buffer(make([]byte, 4096), 1<<20)
+	lines := bufio.NewReader(io.LimitReader(reader, 16<<20))
 	model := ""
-	for scanner.Scan() {
-		var record struct {
-			Type    string `json:"type"`
-			Message struct {
-				Model string `json:"model"`
-			} `json:"message"`
+	for {
+		line, size, oversized, err := lineio.ReadRecord(lines, agent.MaxOutputLine)
+		if oversized {
+			slog.Warn("oversized archived coordinator record skipped", "record_bytes", size, "limit", agent.MaxOutputLine)
+		} else if len(line) > 0 && (err == nil || err == io.EOF) {
+			if found := coordinatorModelFromRecord(line); found != "" {
+				model = found
+			}
 		}
-		if json.Unmarshal(scanner.Bytes(), &record) == nil && record.Type == "assistant" && validContinuationModel(record.Message.Model) {
-			model = record.Message.Model
+		if err != nil {
+			return model
 		}
 	}
-	return model
+}
+
+func coordinatorModelFromRecord(line []byte) string {
+	var record struct {
+		Type    string `json:"type"`
+		Message struct {
+			Model string `json:"model"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &record) == nil && record.Type == "assistant" && validContinuationModel(record.Message.Model) {
+		return record.Message.Model
+	}
+	return ""
 }
 
 func (s *Server) continuationAvailability(db *store.Store, c *store.Conversation, view egg.SessionView) map[string]any {

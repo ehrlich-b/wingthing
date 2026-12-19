@@ -36,14 +36,15 @@ func TestSessionPTYInputMode(t *testing.T) {
 		exclusive   bool
 		codexRun    bool
 		cancellable bool
+		nonblocking bool
 	}{
-		{name: "command", rc: RunConfig{Kind: "command", Command: []string{"fixture"}}},
-		{name: "claude-command", rc: RunConfig{Kind: "command", Agent: "claude", Command: []string{"fixture"}}},
-		{name: "unsupported-provider", rc: RunConfig{Kind: "agent", Agent: "gemini"}},
-		{name: "hookless-codex", rc: RunConfig{Kind: "agent", Agent: "codex"}},
-		{name: "exclusive-command", rc: RunConfig{Kind: "command", Command: []string{"fixture"}}, exclusive: true, cancellable: true},
-		{name: "claude-run", rc: RunConfig{Kind: "agent", Agent: "claude"}, cancellable: true},
-		{name: "codex-run", rc: RunConfig{Kind: "agent", Agent: "codex"}, codexRun: true, cancellable: true},
+		{name: "command", rc: RunConfig{Kind: "command", Command: []string{"fixture"}}, cancellable: true, nonblocking: true},
+		{name: "claude-command", rc: RunConfig{Kind: "command", Agent: "claude", Command: []string{"fixture"}}, cancellable: true, nonblocking: true},
+		{name: "unsupported-provider", rc: RunConfig{Kind: "agent", Agent: "gemini"}, cancellable: true, nonblocking: true},
+		{name: "hookless-codex", rc: RunConfig{Kind: "agent", Agent: "codex"}, cancellable: true, nonblocking: true},
+		{name: "exclusive-command", rc: RunConfig{Kind: "command", Command: []string{"fixture"}}, exclusive: true, cancellable: true, nonblocking: true},
+		{name: "claude-run", rc: RunConfig{Kind: "agent", Agent: "claude"}, cancellable: true, nonblocking: true},
+		{name: "codex-run", rc: RunConfig{Kind: "agent", Agent: "codex"}, codexRun: true, cancellable: true, nonblocking: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			master, slave, err := pty.Open()
@@ -57,8 +58,11 @@ func TestSessionPTYInputMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if nonblocking := ptyInputFlags(t, master)&unix.O_NONBLOCK != 0; mode != tc.cancellable || nonblocking != tc.cancellable {
-				t.Fatalf("PTY mode: cancellable=%t nonblocking=%t, want %t", mode, nonblocking, tc.cancellable)
+			if mode != tc.cancellable {
+				t.Errorf("PTY cancellable = %t, want %t", mode, tc.cancellable)
+			}
+			if nonblocking := ptyInputFlags(t, master)&unix.O_NONBLOCK != 0; nonblocking != tc.nonblocking {
+				t.Errorf("PTY nonblocking = %t, want %t", nonblocking, tc.nonblocking)
 			}
 		})
 	}

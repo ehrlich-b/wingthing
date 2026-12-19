@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ehrlich-b/wingthing/internal/agent"
 	"github.com/ehrlich-b/wingthing/internal/control"
 	"github.com/ehrlich-b/wingthing/internal/eggclient"
 	"github.com/ehrlich-b/wingthing/internal/wingsession"
@@ -82,6 +83,11 @@ func (s *Server) wingSubmitRun(request wingsession.RunRequest) (map[string]any, 
 	}
 	if request.Agent == "" {
 		request.Agent = s.Cfg.DefaultAgent
+		if !s.Sessions.SharedHost {
+			if installed := agent.Default(request.Agent, agent.Installed()); installed != "" {
+				request.Agent = installed
+			}
+		}
 	}
 	if err := eggclient.ValidateSessionName(request.Label); err != nil {
 		return nil, err

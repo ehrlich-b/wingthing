@@ -20,7 +20,7 @@ import (
 func roostCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "roost",
-		Short: "Run relay + wing in a single process (self-hosted mode)",
+		Short: "Run a self-hosted roost with wt roost start",
 		Long:  "Starts the relay server and a local wing together. One command, one process, one log stream.\nUse 'wt roost start' to daemonize, or 'wt roost start --foreground' for systemd/debugging.",
 	}
 

@@ -151,8 +151,10 @@ type state struct {
 }
 
 func needsAttention(attention string) bool {
-	return attention == "blocked" || attention == "unread" || attention == "failed"
+	return attention == "blocked" || attention == "prompt" || attention == "unread" || attention == "failed"
 }
+
+func needsAnswer(attention string) bool { return attention == "blocked" || attention == "prompt" }
 
 func (s *state) sessionRow(name string, session eggclient.LocalSession) row {
 	r := row{LocalSession: session, machine: name, generation: s.machines[name].generation, identity: s.attentionIdentity(name, session.ID)}

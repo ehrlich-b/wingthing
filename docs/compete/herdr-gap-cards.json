@@ -1,0 +1,804 @@
+[
+  {
+    "id": "wt-herdr-named-servers-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 170,
+    "title": "Manage named groups of terminal sessions",
+    "why": "Named groups give recurring projects their own attachable server context. See the matrix row [Named multiplexer sessions](docs/compete/HERDR-MATRIX.md#named-servers).",
+    "deliverable": "A named local group inventory and attach/stop lifecycle with independent state and compatibility for the default group.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNamedTerminalGroups` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNamedTerminalGroups$ -count=1` before implementation. Start two groups with the same terminal label, list both, attach to each exact label, then stop one and assert the other remains live.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for named multiplexer sessions."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#named-servers",
+      "cmd/wt/terminal.go",
+      "cmd/wt/main.go",
+      "cmd/wt/session.go",
+      "https://herdr.dev/tui/docs/persistence-remote/"
+    ]
+  },
+  {
+    "id": "wt-herdr-agent-kinds-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Add native Pi and Copilot session awareness",
+    "why": "Pi and Copilot appear in Herdr’s first-class inventory and are useful beyond plain shell operation. See the matrix row [Agent kinds with native awareness](docs/compete/HERDR-MATRIX.md#agent-kinds).",
+    "deliverable": "Recognize Pi and Copilot as distinct installed agent kinds, launch them by kind, and report their native waiting and working states.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestPiAndCopilotNativeInventory` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestPiAndCopilotNativeInventory$ -count=1` before implementation. Use local fake Pi and Copilot executables and lifecycle journals. Launch each and assert the inventory reports its exact kind and a native state transition.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for agent kinds with native awareness."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#agent-kinds",
+      "README.md",
+      "internal/dashboard/attention.go",
+      "https://herdr.dev/tui/docs/agents/"
+    ]
+  },
+  {
+    "id": "wt-herdr-agent-start-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 180,
+    "title": "Start an agent in an existing terminal",
+    "why": "A running shell often already has the correct cwd and terminal context. See the matrix row [Structured agent launch](docs/compete/HERDR-MATRIX.md#agent-start).",
+    "deliverable": "An explicit start-agent action for an eligible idle terminal which preserves its ID and refuses busy or mismatched targets.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestStartAgentInExistingTerminal` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestStartAgentInExistingTerminal$ -count=1` before implementation. Use an idle shell and a busy shell. Start a fixture agent in the idle target, assert its terminal ID is unchanged, and assert the busy target stays untouched.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for structured agent launch."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#agent-start",
+      "cmd/wt/setup.go",
+      "cmd/wt/main.go",
+      "docs/ssh-remote-sessions.md",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-herdr-activity-detection-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Detect advisory activity in hookless terminals",
+    "why": "An imported agent shell should still show useful activity while retaining explicit permission semantics. See the matrix row [Automatic activity detection](docs/compete/HERDR-MATRIX.md#activity-detection).",
+    "deliverable": "Provide opt-in foreground/screen detection with provenance, fallback to unknown, and precedence for authoritative lifecycle events.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestHooklessActivityProvenance` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestHooklessActivityProvenance$ -count=1` before implementation. Feed deterministic hookless screen fixtures with working and ambiguous prompts and one conflicting native event. Assert advisory working, unknown for ambiguous text, and native precedence.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for automatic activity detection."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#activity-detection",
+      "docs/daily-driver.md",
+      "cmd/wt/setup.go",
+      "https://herdr.dev/tui/docs/agents/"
+    ]
+  },
+  {
+    "id": "wt-herdr-agent-self-report-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 180,
+    "title": "Let third-party agents report their lifecycle",
+    "why": "Custom tools should participate in attention and recovery without a Wingthing provider release. See the matrix row [Third-party agent status and resume registration](docs/compete/HERDR-MATRIX.md#agent-self-report).",
+    "deliverable": "A session-bound registration for state and optional restart argv, with scoped authority, sequence protection and release.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestExternalAgentSessionReport` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestExternalAgentSessionReport$ -count=1` before implementation. Use two fixture sessions and one scoped reporter. Assert accepted state and resume metadata for its own session, rejection for the other, and release clearing the registered status.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for third-party agent status and resume registration."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#agent-self-report",
+      "cmd/wt/session_report.go",
+      "internal/dashboard/attention.go",
+      "cmd/wt/main.go",
+      "https://herdr.dev/tui/docs/add-herdr-support/"
+    ]
+  },
+  {
+    "id": "wt-herdr-inline-agent-metadata-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 160,
+    "title": "Show scoped agent metadata beside the session row",
+    "why": "A short build or review progress hint is useful without changing the session’s attention state. See the matrix row [Show agent-authored metadata in the sidebar](docs/compete/HERDR-MATRIX.md#inline-agent-metadata).",
+    "deliverable": "Validated display-only metadata and expiry for the exact session, with a bounded renderer and no effect on lifecycle decisions.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorAgentMetadataExpiry` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorAgentMetadataExpiry$ -count=1` before implementation. Add two scoped fixture hints, expire one on a fake clock and assert the surviving hint remains while lifecycle and unread state stay unchanged.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for show agent-authored metadata in the sidebar."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#inline-agent-metadata",
+      "cmd/wt/session_report.go",
+      "internal/dashboard/render.go",
+      "internal/dashboard/attention.go",
+      "https://herdr.dev/tui/docs/agents/"
+    ]
+  },
+  {
+    "id": "wt-herdr-attention-notify-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Route agent attention to the terminal and desktop",
+    "why": "The bell and list do not identify a blocked agent while attention is elsewhere. See the matrix row [Completion and attention notifications](docs/compete/HERDR-MATRIX.md#attention-notify).",
+    "deliverable": "Configurable terminal/desktop delivery for needs-input and completed turns, with exact session identity and deduplication.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestTerminalAttentionNotifier` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestTerminalAttentionNotifier$ -count=1` before implementation. Use a fake notifier with a repeated blocked event and a distinct completion. Assert one event per transition with correct qualified identities and zero emissions when disabled.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for completion and attention notifications."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#attention-notify",
+      "docs/daily-driver.md",
+      "internal/dashboard/state.go",
+      "web/src/notify.js",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-split-panes-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 210,
+    "title": "Tile two live terminals in the navigator",
+    "why": "A second working terminal should stay visible while Bryan controls the first. See the matrix row [Tile, move and resize live terminal panes](docs/compete/HERDR-MATRIX.md#split-panes).",
+    "deliverable": "A terminal split layout with two live sessions, focus, resize, zoom and closure that does not stop an underlying session.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorLiveSplit` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorLiveSplit$ -count=1` before implementation. Attach two marker-emitting shells side by side in a disposable PTY, resize, switch focus, and assert that typed input only reaches the focused shell.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for tile, move and resize live terminal panes."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#split-panes",
+      "internal/dashboard/state.go",
+      "internal/dashboard/render.go",
+      "docs/daily-driver.md",
+      "web/src/shell/views/canvas.js",
+      "https://herdr.dev/tui/docs/concepts/"
+    ]
+  },
+  {
+    "id": "wt-herdr-tabs-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Add named terminal tabs",
+    "why": "Several contexts in one project need fast switching without reopening terminals. See the matrix row [Named terminal tabs](docs/compete/HERDR-MATRIX.md#tabs).",
+    "deliverable": "Named local tabs with independent selected terminal/layout and keyboard switching.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorTerminalTabs` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorTerminalTabs$ -count=1` before implementation. Create two named tabs for two terminals, switch twice, and assert each remembers its terminal and the inactive terminal remains live.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for named terminal tabs."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#tabs",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/concepts/"
+    ]
+  },
+  {
+    "id": "wt-herdr-workspaces-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Give the navigator named project workspaces",
+    "why": "Machine grouping cannot distinguish several projects with independent terminal sets on one wing. See the matrix row [Project workspaces and sidebar](docs/compete/HERDR-MATRIX.md#workspaces).",
+    "deliverable": "Saved project workspaces with cwd, membership, current selection and attention rollup.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorProjectWorkspaces` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorProjectWorkspaces$ -count=1` before implementation. Create two project workspaces on Local, each with two sessions. Reopen the navigator and assert saved membership, cwd and independent attention counts.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for project workspaces and sidebar."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#workspaces",
+      "docs/daily-driver.md",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/concepts/"
+    ]
+  },
+  {
+    "id": "wt-herdr-git-worktrees-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Open Git worktrees from the project navigator",
+    "why": "Parallel agents often need separate checkouts with explicit branch provenance. See the matrix row [Create and group Git worktrees](docs/compete/HERDR-MATRIX.md#git-worktrees).",
+    "deliverable": "A typed worktree create/open action and project grouping, with separate dirty-checkout removal guarded by explicit force.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorWorktreeCreateAndGroup` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorWorktreeCreateAndGroup$ -count=1` before implementation. Create two branches from a temporary local Git repo, open one through the action, assert its exact path and parent, and assert dirty removal is rejected by default.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for create and group git worktrees."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#git-worktrees",
+      "cmd/wt/terminal.go",
+      "docs/agent-manager-product-brief.md",
+      "cmd/wt/main.go",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-mouse-ui-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 175,
+    "title": "Make navigator selection and actions mouse-accessible",
+    "why": "Pointing at an agent is useful when juggling many visible rows. See the matrix row [Mouse-first navigator controls](docs/compete/HERDR-MATRIX.md#mouse-ui).",
+    "deliverable": "Mouse selection and an explicit row action affordance, keeping provider mouse bytes untouched during attachment.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorMouseSelect` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorMouseSelect$ -count=1` before implementation. Inject SGR clicks into a navigator fixture and assert selection of the clicked row with no input sent to an agent.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for mouse-first navigator controls."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#mouse-ui",
+      "docs/daily-driver.md",
+      "internal/dashboard/keys.go",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/concepts/"
+    ]
+  },
+  {
+    "id": "wt-herdr-goto-picker-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 175,
+    "title": "Search the work list by checkout and state",
+    "why": "Finding one terminal among similar project agents depends on branch/path and status. See the matrix row [Jump by location and filter](docs/compete/HERDR-MATRIX.md#goto-picker).",
+    "deliverable": "Add live search matching checkout branch and exact path, and keyboard filtering for working, idle and completed states.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorBranchAndStateFilter` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorBranchAndStateFilter$ -count=1` before implementation. Load same-name rows from two branches and three states. Assert the branch query and each state filter select only the intended identity.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for jump by location and filter."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#goto-picker",
+      "docs/daily-driver.md",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/keyboard/"
+    ]
+  },
+  {
+    "id": "wt-herdr-copy-scrollback-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Search and copy a session’s terminal scrollback",
+    "why": "A terminal build error should remain findable after changing sessions or while the provider captures the mouse. See the matrix row [Search, select and copy pane scrollback](docs/compete/HERDR-MATRIX.md#copy-scrollback).",
+    "deliverable": "A read-only scrollback view with literal next/previous and keyboard selection for the exact attached session.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestTerminalScrollbackLiteralCopy` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestTerminalScrollbackLiteralCopy$ -count=1` before implementation. Produce a marker above the viewport, enter scrollback, find both occurrences with next/previous, and copy exactly the selection while the shell continues running.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for search, select and copy pane scrollback."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#copy-scrollback",
+      "docs/daily-driver.md",
+      "web/src/terminal-selection.js",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/keyboard/"
+    ]
+  },
+  {
+    "id": "wt-herdr-terminal-graphics-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Keep terminal images visible across attachment",
+    "why": "Image previews are useful in terminal-native work and should survive redraw and reattach where supported. See the matrix row [Kitty terminal images](docs/compete/HERDR-MATRIX.md#terminal-graphics).",
+    "deliverable": "A bounded Kitty graphics path for attachments with explicit capability negotiation and replay of a retained image.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestTerminalKittyImageReplay` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestTerminalKittyImageReplay$ -count=1` before implementation. Replay a tiny Kitty PNG to a capability-enabled fake terminal, detach and reattach, and assert the image renders again while a disabled client sees text only.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for kitty terminal images."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#terminal-graphics",
+      "docs/terminal-fidelity.md",
+      "internal/dashboard/render.go",
+      "web/src/terminal.js",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-clipboard-images-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Paste a local image into a remote agent terminal",
+    "why": "Remote agent workflows frequently need a screenshot from the local machine. See the matrix row [Remote image clipboard paste](docs/compete/HERDR-MATRIX.md#clipboard-images).",
+    "deliverable": "Explicit image paste on an authorized SSH attachment with a bounded transfer and no clipboard text leakage.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestSSHClipboardImagePaste` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestSSHClipboardImagePaste$ -count=1` before implementation. Provide a fake clipboard PNG and a fixture SSH receiver. Assert image delivery to the chosen session, rejection when over budget and zero delivery to a second session.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for remote image clipboard paste."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#clipboard-images",
+      "docs/daily-driver.md",
+      "docs/ssh-remote-sessions.md",
+      "docs/terminal-fidelity.md",
+      "https://herdr.dev/tui/docs/how-to-work/"
+    ]
+  },
+  {
+    "id": "wt-herdr-input-methods-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 150,
+    "title": "Support IME use in navigator shortcuts and text fields",
+    "why": "Multilingual input should stay usable when switching between commands and search. See the matrix row [IME cursor tracking and prefix input source](docs/compete/HERDR-MATRIX.md#input-methods).",
+    "deliverable": "Add opt-in IME cursor positioning and prefix input-source restoration on supported macOS terminals.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorIMEInputTransition` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorIMEInputTransition$ -count=1` before implementation. Use a fake terminal input-source adapter and assert enter/exit restores original input source and search preserves a multibyte query.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for ime cursor tracking and prefix input source."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#input-methods",
+      "internal/dashboard/keys.go",
+      "internal/dashboard/terminal.go",
+      "docs/terminal-fidelity.md",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-remote-bootstrap-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Set up an SSH wing from a saved profile",
+    "why": "A new remote should be usable without reconstructing the setup recipe by hand. See the matrix row [SSH machine setup and provisioning](docs/compete/HERDR-MATRIX.md#remote-bootstrap).",
+    "deliverable": "Preview receiver discovery and an explicitly authorized bootstrap action for a disposable SSH target, preserving selected binary and state.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestRemoteWingBootstrapConsent` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestRemoteWingBootstrapConsent$ -count=1` before implementation. Use a fake SSH receiver with missing and already-installed states. Assert discovery is read-only, consent starts only the exact missing receiver and denial makes no mutation.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for ssh machine setup and provisioning."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#remote-bootstrap",
+      "README.md",
+      "docs/daily-driver.md",
+      "cmd/wt/remotes.go",
+      "https://herdr.dev/tui/docs/connecting-machines/"
+    ]
+  },
+  {
+    "id": "wt-herdr-remote-profile-controls-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 185,
+    "title": "Edit and reconnect saved SSH profiles in place",
+    "why": "Transient auth trouble or a label change should not require rebuilding a profile. See the matrix row [Manage and diagnose SSH profiles](docs/compete/HERDR-MATRIX.md#remote-profile-controls).",
+    "deliverable": "In-place profile rename and disable/enable, with nonmutating status and explicit auth reconnect for that profile.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestSavedRemoteProfileEditAndReconnect` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestSavedRemoteProfileEditAndReconnect$ -count=1` before implementation. Use a two-profile fake SSH registry. Rename and disable one without losing its binary/state, assert its route is excluded, and authenticate only the re-enabled target.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for manage and diagnose ssh profiles."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#remote-profile-controls",
+      "cmd/wt/remotes.go",
+      "docs/daily-driver.md",
+      "https://herdr.dev/tui/docs/connecting-machines/"
+    ]
+  },
+  {
+    "id": "wt-herdr-server-restore-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Restore the last terminal workspace layout",
+    "why": "After host restart, the last project and terminal arrangement should still be discoverable. See the matrix row [Restore layout after a server or host restart](docs/compete/HERDR-MATRIX.md#server-restore).",
+    "deliverable": "Atomic versioned layout snapshots with restore of selection/cwd and readable recovery for a corrupt latest snapshot.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorLayoutRestoreAfterRestart` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorLayoutRestoreAfterRestart$ -count=1` before implementation. Save a two-project fixture layout, restart the navigator with a missing cwd and a truncated newest snapshot, and assert recoverable layout and a visible unavailable entry.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for restore layout after a server or host restart."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#server-restore",
+      "README.md",
+      "internal/dashboard/dashboard.go",
+      "docs/daily-driver.md",
+      "https://herdr.dev/tui/docs/session-state/"
+    ]
+  },
+  {
+    "id": "wt-herdr-native-resume-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 205,
+    "title": "Resume eligible agents after restart",
+    "why": "Recovering several projects should not require looking up and re-entering each provider session ID. See the matrix row [Resume the same provider conversation after restart](docs/compete/HERDR-MATRIX.md#native-resume).",
+    "deliverable": "An opt-in restore scheduler for eligible Claude/Codex sessions with exact identity, receiving policy and duplicate protection.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestRestoreNativeAgentIdentity` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestRestoreNativeAgentIdentity$ -count=1` before implementation. Use a fake provider and persisted session references. Assert one explicit resume for an eligible ID and none for an unknown, disabled, or duplicate reference.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for resume the same provider conversation after restart."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#native-resume",
+      "docs/daily-driver.md",
+      "docs/session-inventory.md",
+      "docs/wt-claude.md",
+      "https://herdr.dev/tui/docs/session-state/"
+    ]
+  },
+  {
+    "id": "wt-herdr-screen-replay-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 180,
+    "title": "Restore bounded terminal history after an egg dies",
+    "why": "The last terminal error can be needed after the process or host disappears. See the matrix row [Replay terminal screen after server crash/restart](docs/compete/HERDR-MATRIX.md#screen-replay).",
+    "deliverable": "Opt-in local screen checkpoints bound to session identity, with bounded retention and read-only replay.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestRestoreShellScreenAfterEggExit` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestRestoreShellScreenAfterEggExit$ -count=1` before implementation. Capture a disposable shell marker, terminate the egg, then assert read-only replay for the exact ID, absence when disabled and rejection of mismatched snapshot identity.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for replay terminal screen after server crash/restart."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#screen-replay",
+      "cmd/wt/attach.go",
+      "docs/daily-driver.md",
+      "cmd/wt/session_lifecycle.go",
+      "https://herdr.dev/tui/docs/session-state/"
+    ]
+  },
+  {
+    "id": "wt-herdr-live-update-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 165,
+    "title": "Preserve live terminals across runtime replacement",
+    "why": "An update to the terminal runtime should avoid losing expensive running work where compatible. See the matrix row [Keep live processes across update](docs/compete/HERDR-MATRIX.md#live-update).",
+    "deliverable": "Opt-in compatible Unix egg handoff or a staged compatible replacement path with explicit refusal when transfer cannot be done safely.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestLiveTerminalRuntimeReplacement` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestLiveTerminalRuntimeReplacement$ -count=1` before implementation. Replace a disposable terminal owner and assert the shell PID, terminal marker and exact session identity persist. Refuse an incompatible replacement without closing the old owner.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for keep live processes across update."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#live-update",
+      "cmd/wt/update.go",
+      "README.md",
+      "https://herdr.dev/tui/docs/session-state/"
+    ]
+  },
+  {
+    "id": "wt-herdr-terminal-automation-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 175,
+    "title": "Give terminal waits a bounded regex and source",
+    "why": "Some fixture outputs change IDs or appear only in alternate-screen or retained history. See the matrix row [Read output, send input and wait for a match](docs/compete/HERDR-MATRIX.md#terminal-automation).",
+    "deliverable": "Add explicit viewport/history selection and a bounded regular-expression wait while preserving literal matching.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestTerminalWaitRegexAndSource` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestTerminalWaitRegexAndSource$ -count=1` before implementation. Use a live fixture with distinct screen/history markers. Assert a regex hits only the selected source and an invalid pattern fails before waiting.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for read output, send input and wait for a match."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#terminal-automation",
+      "cmd/wt/session.go",
+      "cmd/wt/session_lifecycle.go",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-herdr-shell-attach-pid-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Expose terminal layout and routing state for automation",
+    "why": "A script driving a visible multi-session layout needs to resolve what has focus and where input goes. See the matrix row [Keep explicit pane-target control](docs/compete/HERDR-MATRIX.md#shell-attach-pid).",
+    "deliverable": "Read-only typed layout and focus queries, plus explicit input-control commands through the authorized session scope.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorLayoutQueryAndInputRoute` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorLayoutQueryAndInputRoute$ -count=1` before implementation. Query two fixture terminals by stable IDs, change the focused input route and assert events are sent only to the target with write permission.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for keep explicit pane-target control."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#shell-attach-pid",
+      "cmd/wt/session.go",
+      "docs/daily-driver.md",
+      "internal/dashboard/state.go",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-herdr-event-subscriptions-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 170,
+    "title": "Stream recoverable terminal inventory events",
+    "why": "External supervisors need low-latency change evidence without repeatedly reading the full list. See the matrix row [Subscribe to live runtime changes](docs/compete/HERDR-MATRIX.md#event-subscriptions).",
+    "deliverable": "Scoped inventory subscription with cursors, explicit loss and resnapshot semantics.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestInventoryEventLossAndResnapshot` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestInventoryEventLossAndResnapshot$ -count=1` before implementation. Overflow a bounded fixture subscriber, assert visible loss, reread snapshot, then assert the next ordered event and no events from an unauthorized wing.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for subscribe to live runtime changes."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#event-subscriptions",
+      "cmd/wt/main.go",
+      "cmd/wt/session_lifecycle.go",
+      "docs/session-inventory.md",
+      "https://herdr.dev/tui/docs/socket-api/"
+    ]
+  },
+  {
+    "id": "wt-herdr-release-notices-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Show client and receiver update status in the work list",
+    "why": "A saved machine can continue running an older receiver without a visible upgrade cue. See the matrix row [See available client and receiver updates](docs/compete/HERDR-MATRIX.md#release-notices).",
+    "deliverable": "A quiet update/status notice with separate local and receiver versions, no install or automatic restart.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorUpdateNotice` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorUpdateNotice$ -count=1` before implementation. Feed fake stable/preview release metadata and two receiver versions. Assert the exact mismatched receiver is identified, with no update request or automatic restart.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for see available client and receiver updates."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#release-notices",
+      "cmd/wt/update.go",
+      "cmd/wt/channel.go",
+      "internal/dashboard/render.go",
+      "https://herdr.dev/tui/docs/install/"
+    ]
+  },
+  {
+    "id": "wt-herdr-package-managers-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Ship a reproducible package-manager install",
+    "why": "Package discovery and managed updates lower onboarding friction on a new machine. See the matrix row [Package-manager installs](docs/compete/HERDR-MATRIX.md#package-managers).",
+    "deliverable": "A release-pinned Homebrew formula and mise registry instructions, with checksums and channel behavior.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestReleasePackageManifest` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestReleasePackageManifest$ -count=1` before implementation. Validate formula/registry inputs against a local fake release manifest, fail on a wrong checksum and prove the selected Linux/macOS artifacts resolve without a network install.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for package-manager installs."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#package-managers",
+      "README.md",
+      "scripts/install.sh",
+      "https://herdr.dev/tui/docs/install/"
+    ]
+  },
+  {
+    "id": "wt-herdr-first-run-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 200,
+    "title": "Offer a working shell on fresh navigator startup",
+    "why": "A blank initial list adds a setup decision before the first terminal. See the matrix row [First-run terminal workflow](docs/compete/HERDR-MATRIX.md#first-run).",
+    "deliverable": "Present one explicit first-run action for a local shell at the current project, preserving access to existing provider setup.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorFirstRunProjectShell` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorFirstRunProjectShell$ -count=1` before implementation. Start with empty state and no provider executables, activate the first-run action, and assert the shell starts in the current project with no account use.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for first-run terminal workflow."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#first-run",
+      "cmd/wt/main.go",
+      "internal/dashboard/setup.go",
+      "docs/daily-driver.md",
+      "https://herdr.dev/tui/docs/quick-start/"
+    ]
+  },
+  {
+    "id": "wt-herdr-config-reload-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 170,
+    "title": "Expose and reload navigator configuration",
+    "why": "Changing keys or layout settings should be inspectable and reversible while sessions stay open. See the matrix row [Configuration discovery and reload](docs/compete/HERDR-MATRIX.md#config-reload).",
+    "deliverable": "Printable effective/default navigator configuration and a guarded in-session reload retaining the last valid state.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorConfigReload` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorConfigReload$ -count=1` before implementation. Start a navigator with a fixture settings file, reload a valid change, then reload malformed input and assert the prior settings and session identity remain active.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for configuration discovery and reload."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#config-reload",
+      "docs/daily-driver.md",
+      "README.md",
+      "cmd/wt/main.go",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-terminal-defaults-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 160,
+    "title": "Configure defaults for new navigator terminals",
+    "why": "Recurring projects should open the expected shell and cwd without repeating flags. See the matrix row [Terminal shell and environment defaults](docs/compete/HERDR-MATRIX.md#terminal-defaults).",
+    "deliverable": "Support configurable shell/login mode, cwd policy and headless geometry with precedence for explicit launch flags.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorTerminalDefaults` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorTerminalDefaults$ -count=1` before implementation. Launch an offline shell fixture with configured defaults and explicit overrides, and assert the shell mode, cwd and PTY geometry in both cases.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for terminal shell and environment defaults."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#terminal-defaults",
+      "cmd/wt/terminal.go",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-keybindings-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 190,
+    "title": "Make navigator shortcuts configurable",
+    "why": "Daily users benefit from preserving familiar controls across terminal tools. See the matrix row [Bind and discover keyboard shortcuts](docs/compete/HERDR-MATRIX.md#keybindings).",
+    "deliverable": "Configurable navigator and detach bindings with conflict diagnostics, defaults and searchable active help.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorKeymapOverrides` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorKeymapOverrides$ -count=1` before implementation. Bind a new chord to an action, assert the default can be retained or removed, and assert help shows effective keys and detects conflicts.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for bind and discover keyboard shortcuts."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#keybindings",
+      "internal/dashboard/state.go",
+      "internal/dashboard/render.go",
+      "docs/daily-driver.md",
+      "https://herdr.dev/tui/docs/keyboard/"
+    ]
+  },
+  {
+    "id": "wt-herdr-custom-command-keys-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 165,
+    "title": "Run a user command from the navigator at the selected cwd",
+    "why": "Common project tools should be reachable from the session currently in focus. See the matrix row [Bind keys to shell commands and popups](docs/compete/HERDR-MATRIX.md#custom-command-keys).",
+    "deliverable": "Explicit user-defined command bindings for named argv with focused cwd and a transient terminal action.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorUserCommandBinding` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorUserCommandBinding$ -count=1` before implementation. Bind a fixture command in two projects, invoke in one and assert only that cwd sees the marker. Assert remote use requires the selected route and its policy.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for bind keys to shell commands and popups."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#custom-command-keys",
+      "internal/dashboard/state.go",
+      "cmd/wt/terminal.go",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-themes-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Configure navigator colors without losing state cues",
+    "why": "Terminal palettes vary in readability, especially across light and dark use. See the matrix row [Theme and palette controls](docs/compete/HERDR-MATRIX.md#themes).",
+    "deliverable": "A terminal-default and optional named palette with high-contrast state tokens and preserved NO_COLOR behavior.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorPaletteSelection` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorPaletteSelection$ -count=1` before implementation. Render the same fixture in terminal, dark and NO_COLOR modes and assert distinguishable state labels and no color escapes in NO_COLOR.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for theme and palette controls."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#themes",
+      "docs/daily-driver.md",
+      "internal/dashboard/tokens.go",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-sidebar-customization-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 165,
+    "title": "Configure the navigator work-list fields",
+    "why": "Useful agent evidence should remain visible when the terminal is narrow or work is dense. See the matrix row [Customize sidebar, tabs and title](docs/compete/HERDR-MATRIX.md#sidebar-customization).",
+    "deliverable": "Saved presets for work-list field order and priority, with validated layout and stable attention sorting.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorWorkListPreset` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorWorkListPreset$ -count=1` before implementation. Load a layout preset at two terminal widths and assert field order, bounded truncation, and preserved needs-input ordering.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for customize sidebar, tabs and title."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#sidebar-customization",
+      "internal/dashboard/render.go",
+      "docs/daily-driver.md",
+      "https://herdr.dev/tui/docs/configuration/"
+    ]
+  },
+  {
+    "id": "wt-herdr-cli-completion-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Complete exact session and saved remote names",
+    "why": "Completion prevents name and route transcription errors when attaching from the shell. See the matrix row [Shell completion](docs/compete/HERDR-MATRIX.md#cli-completion).",
+    "deliverable": "Read-only shell completion for session and profile aliases with no provider startup or remote network call.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestAttachCompletionInventory` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestAttachCompletionInventory$ -count=1` before implementation. Evaluate completion against a cached local registry and two same-prefix session names. Assert exact choices and no connection or provider launch.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for shell completion."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#cli-completion",
+      "cmd/wt/main.go",
+      "cmd/wt/attach.go",
+      "cmd/wt/remotes.go",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-herdr-plugins-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 165,
+    "title": "Support local workflow plugins in the navigator",
+    "why": "Repeated terminal and status workflows need extensions without recompiling the product. See the matrix row [Executable workflow plugins](docs/compete/HERDR-MATRIX.md#plugins).",
+    "deliverable": "A declarative local plugin contract with explicit trust, one on-demand pane action, an event hook and bounded logs.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorLocalPluginLifecycle` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorLocalPluginLifecycle$ -count=1` before implementation. Link a local fixture manifest, enable it and assert its action and hook fire once. Assert that linking alone leaves both inactive and that disabling stops both from executing.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for executable workflow plugins."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#plugins",
+      "cmd/wt/main.go",
+      "skill.go",
+      "patterns/embed.go",
+      "https://herdr.dev/tui/docs/plugins/"
+    ]
+  },
+  {
+    "id": "wt-herdr-marketplace-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 150,
+    "title": "Discover trusted navigator extension metadata",
+    "why": "People need to inspect where a workflow came from before choosing to enable it. See the matrix row [Discover and distribute extensions](docs/compete/HERDR-MATRIX.md#marketplace).",
+    "deliverable": "A read-only extension index that shows source, version, permissions and separate install consent.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestNavigatorExtensionCatalogTrust` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestNavigatorExtensionCatalogTrust$ -count=1` before implementation. Load a local fixture index with valid, unsigned and duplicate entries. Assert trustworthy metadata is shown and browsing never executes an extension.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for discover and distribute extensions."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#marketplace",
+      "skill.go",
+      "patterns/embed.go",
+      "cmd/wt/main.go",
+      "https://herdr.dev/tui/docs/marketplace/"
+    ]
+  },
+  {
+    "id": "wt-herdr-platforms-windows-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 160,
+    "title": "Build a native Windows terminal client",
+    "why": "A Windows workstation should be able to inspect and attach to remote development sessions. See the matrix row [Native Windows distribution](docs/compete/HERDR-MATRIX.md#platforms-windows).",
+    "deliverable": "Produce a Windows CLI artifact for direct SSH attach and basic navigator input, with a ConPTY fixture and explicit documentation of local limits.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Failing-first on forge: `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./cmd/wt` must produce the Windows client after implementation. On a suitable Windows host, run the artifact through a local ConPTY fixture that renders a remote session row and attaches to its exact marker.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for native windows distribution."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#platforms-windows",
+      "README.md",
+      "scripts/install.sh",
+      "https://herdr.dev/tui/docs/install/"
+    ]
+  },
+  {
+    "id": "wt-herdr-attach-latency-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 195,
+    "title": "Reduce warm attach time to first retained output",
+    "why": "Repeated jumps between running agents make extra attach latency visible throughout the day. See the matrix row [Warm direct attach](docs/compete/HERDR-MATRIX.md#attach-latency).",
+    "deliverable": "Instrument direct attach and reduce first retained-output latency without sacrificing exact-target checks or terminal-mode negotiation.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestWarmAttachFirstRetainedOutput` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestWarmAttachFirstRetainedOutput$ -count=1` before implementation. Use the existing fake terminal-server fixture and an injected clock. Assert the retained marker reaches the client before a simulated slow optional lookup completes.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for warm direct attach."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#attach-latency",
+      "cmd/wt/attach.go",
+      "https://herdr.dev/tui/docs/cli-reference/"
+    ]
+  },
+  {
+    "id": "wt-herdr-resident-memory-1127",
+    "product": "wingthing",
+    "host": "forge",
+    "value": 155,
+    "title": "Trim foreground terminal-client memory",
+    "why": "A terminal client should remain inexpensive to open repeatedly alongside active agents. See the matrix row [Foreground client resident memory](docs/compete/HERDR-MATRIX.md#resident-memory).",
+    "deliverable": "Reduce avoidable allocations on direct attach and report the two foreground clients' RSS under the same retained-output fixture.",
+    "acceptance": [
+      "Clone with `git clone /work/git/wingthing.git repo` and check out exactly `git -C repo switch --detach 33607c1fa883fb98d37cf54dce28e8be2e17db76`. Add the failing-first regression `TestDirectAttachReplayAllocations` under `cmd/wt` and run `go test -p 2 ./cmd/wt -run ^TestDirectAttachReplayAllocations$ -count=1` before implementation. Add a bounded unit fixture that feeds the same fixed-size replay repeatedly and asserts a reduced allocation budget while preserving the full expected replay bytes.",
+      "Rerun the same focused build or test on the candidate and capture a passing result for foreground client resident memory."
+    ],
+    "inputs": [
+      "docs/compete/HERDR-MATRIX.md#resident-memory",
+      "cmd/wt/main.go",
+      "cmd/wt/attach.go",
+      "https://github.com/herdrdev/herdr/blob/v0.9.5/CHANGELOG.md"
+    ]
+  }
+]

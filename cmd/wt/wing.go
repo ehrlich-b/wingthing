@@ -30,9 +30,9 @@ import (
 
 func wingCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "daemon",
-		Aliases: []string{"wing"},
-		Short:   "Run this machine’s wing, locally or through a relay",
+		Use:     "wing",
+		Aliases: []string{"daemon"},
+		Short:   "Start a local wing with wt wing start --local-only",
 		Long:    "Runs this machine’s wing and local control socket.\nWithout registration, 'wt wing start' defaults to local-only; no account or relay is needed.",
 	}
 
@@ -148,7 +148,7 @@ func wingStartCmd() *cobra.Command {
 				startupErr := fmt.Errorf("wing daemon exited before readiness; inspect %s", daemonctl.WingLogPath())
 				return errors.Join(startupErr, cmdutil.RemoveFiles(daemonctl.WingPidPath(), daemonctl.WingArgsPath(), daemonctl.WingStatusPath()))
 			case "local":
-				if state, err := config.StateDir(); err == nil && phonepair.RunningMode(state) == phonepair.ModeLocalOnly {
+				if state, err := config.StateDir(); !localOnlyFlag && err == nil && phonepair.RunningMode(state) == phonepair.ModeLocalOnly {
 					localOnlyFlag = true
 				}
 				fmt.Printf("wing daemon started (pid %d)\n", child.Process.Pid)
@@ -195,7 +195,7 @@ func wingStartCmd() *cobra.Command {
 			fmt.Println()
 			if localOnlyFlag {
 				if pairingLoopback {
-					fmt.Println("for LAN phone pairing, stop with wt wing stop before restarting.\n" + lanPairRestartGuidance() + "\nUse wt mcp stdio for local control.")
+					fmt.Println("for LAN phone pairing, stop with wt wing stop before restarting.\n" + phonepair.RestartGuidance(phonepair.ModeLocalOnly, true) + "\nUse wt mcp stdio for local control.")
 				} else {
 					fmt.Println("use wt pair to connect your phone, or wt mcp stdio to control the wing")
 				}
@@ -334,10 +334,27 @@ func wingStopCmd() *cobra.Command {
 }
 
 func wingStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonOutput bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Check wing daemon status",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if jsonOutput {
+				pid, status, err := daemonctl.InspectWingStatus()
+				if err != nil && !errors.Is(err, daemonctl.ErrNoDaemonRunning) {
+					return fmt.Errorf("inspect daemon state: %w", err)
+				}
+				result := struct {
+					Running bool   `json:"running"`
+					PID     int    `json:"pid,omitempty"`
+					State   string `json:"state,omitempty"`
+				}{Running: pid > 0, PID: pid}
+				if status != nil {
+					result.State = status.State
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			}
+
 			pid, err := daemonctl.ReadPid()
 			if err != nil {
 				if errors.Is(err, daemonctl.ErrNoDaemonRunning) {
@@ -413,6 +430,8 @@ func wingStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print local daemon status as JSON")
+	return cmd
 }
 
 // resolveEmail calls the relay API to look up a user by email. Returns (userID, displayName, error).

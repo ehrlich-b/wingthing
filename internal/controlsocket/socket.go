@@ -11,8 +11,10 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/ehrlich-b/wingthing/internal/control"
@@ -302,16 +304,34 @@ func Path(dir string) (string, error) {
 	}
 	return path, err
 }
+
+// ErrNoLocalWing means the selected Unix endpoint is missing or refusing connections.
+var ErrNoLocalWing = errors.New("no local wing")
+
 func Dial(ctx context.Context, dir string, hello Hello) (*Client, error) {
 	path, err := Path(dir)
-	var client *Client
-	if err == nil {
-		client, err = DialPath(ctx, path, hello)
-	}
 	if err != nil {
-		return nil, fmt.Errorf("no local wing for WINGTHING_DIR=%s: %w; start one with wt wing start --local-only or wt roost start", dir, err)
+		if path == "" {
+			path = filepath.Join(dir, SocketName)
+		}
+		return nil, localDialError(path, err)
+	}
+	client, err := DialPath(ctx, path, hello)
+	if err != nil {
+		return nil, localDialError(path, err)
 	}
 	return client, nil
+}
+
+func localDialError(path string, err error) error {
+	switch {
+	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES):
+		return fmt.Errorf("wing control socket %s blocked by permissions or a sandbox: %w", path, err)
+	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
+		return fmt.Errorf("%w at %s: %w; start one with wt wing start --local-only or wt roost start", ErrNoLocalWing, path, err)
+	default:
+		return fmt.Errorf("connect to wing control socket %s: %w", path, err)
+	}
 }
 
 // DialPath connects to a verified SSH stream-local forward as well as local IPC.

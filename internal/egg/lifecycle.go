@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	agentpkg "github.com/ehrlich-b/wingthing/internal/agent"
+	"github.com/ehrlich-b/wingthing/internal/lineio"
 	"github.com/ehrlich-b/wingthing/internal/sandbox"
 	"github.com/ehrlich-b/wingthing/internal/sessionrole"
 
@@ -26,6 +26,7 @@ import (
 )
 
 const maxLifecycleRecord = 1 << 20
+const maxLifecycleID = 240
 
 // Leave room below 512 KiB for AES-GCM, base64 and the tunnel response wrapper.
 const maxLifecycleResponse = 350 << 10
@@ -77,14 +78,8 @@ type SessionView struct {
 	Events         []SessionEvent `json:"events"`
 }
 
-type lifecycleReadBudget struct {
-	ctx             context.Context
-	remaining       *int64
-	sourceRemaining int64
-}
-
 type lifecycleJournal struct {
-	readBudget        *lifecycleReadBudget
+	readBudget        *lineio.ReadBudget
 	root              *os.Root
 	lock, file        *os.File
 	events            []SessionEvent
@@ -96,7 +91,7 @@ func openLifecycleJournal(dir string) (*lifecycleJournal, error) {
 	return openLifecycleJournalWithLock(dir, unix.LOCK_EX)
 }
 
-func openLifecycleJournalWithLock(dir string, lockFlags int, budgets ...*lifecycleReadBudget) (*lifecycleJournal, error) {
+func openLifecycleJournalWithLock(dir string, lockFlags int, budgets ...*lineio.ReadBudget) (*lifecycleJournal, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -117,7 +112,7 @@ func openLifecycleJournalWithLock(dir string, lockFlags int, budgets ...*lifecyc
 	if err != nil {
 		return fail(err)
 	}
-	r := bufio.NewReader(j.boundedReader(j.file))
+	r := bufio.NewReader(j.readBudget.Wrap(j.file))
 	var offset int64
 	for {
 		line, readErr := readLifecycleLine(r)
@@ -151,32 +146,11 @@ func openLifecycleJournalWithLock(dir string, lockFlags int, budgets ...*lifecyc
 }
 
 func readLifecycleLine(r *bufio.Reader) ([]byte, error) {
-	data, _, oversized, err := readNativeLifecycleLine(r)
-	if oversized {
+	data, size, err := lineio.Read(r, maxLifecycleRecord)
+	if size > maxLifecycleRecord {
 		return nil, errors.New("lifecycle record exceeds 1 MiB")
 	}
 	return data, err
-}
-
-// Drain oversized native rows without retaining their bodies. The consumed byte
-// count lets the warning and import position commit together in the journal.
-func readNativeLifecycleLine(r *bufio.Reader) ([]byte, int64, bool, error) {
-	var data []byte
-	var size int64
-	oversized := false
-	for {
-		chunk, err := r.ReadSlice('\n')
-		size += int64(len(chunk))
-		if size > maxLifecycleRecord {
-			data = nil
-			oversized = true
-		} else if !oversized {
-			data = append(data, chunk...)
-		}
-		if err != bufio.ErrBufferFull {
-			return data, size, oversized, err
-		}
-	}
 }
 
 func (j *lifecycleJournal) close() {
@@ -464,7 +438,7 @@ func claudeLifecycleArgs(args []string, home, sessionID, providerID, cwd string,
 }
 
 func validLifecycleID(id string) bool {
-	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, "\x00\r\n") && len(id) <= 240
+	return id != "" && id != "." && id != ".." && filepath.Base(id) == id && !strings.ContainsAny(id, "\x00\r\n") && len(id) <= maxLifecycleID
 }
 
 func recordedCodexSessionID(events []SessionEvent) string {
@@ -513,7 +487,7 @@ func TryReadSessionLifecycle(eggDir, agent, cwd, providerHome, exactProviderID s
 	return readSessionLifecycle(eggDir, agent, cwd, providerHome, exactProviderID, processAlive, after, limit, unix.LOCK_EX|unix.LOCK_NB)
 }
 
-func readSessionLifecycle(eggDir, agent, cwd, providerHome, exactProviderID string, processAlive bool, after int64, limit, lockFlags int, budgets ...*lifecycleReadBudget) (SessionView, error) {
+func readSessionLifecycle(eggDir, agent, cwd, providerHome, exactProviderID string, processAlive bool, after int64, limit, lockFlags int, budgets ...*lineio.ReadBudget) (SessionView, error) {
 	view := SessionView{SessionID: filepath.Base(eggDir), Agent: agent, ProviderSessionID: exactProviderID, State: "unknown", Status: "unknown", StateSource: "unsupported", ProcessAlive: processAlive, Events: []SessionEvent{}, Cursor: after, SourceComplete: true}
 	if after < 0 || limit < 1 || limit > 200 {
 		return view, errors.New("after_cursor must be non-negative and limit between 1 and 200")
@@ -803,34 +777,44 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
+	budget := j.readBudget
+	sourceReader := budget.Wrap(reader)
+	r := bufio.NewReader(sourceReader)
+	var first []byte
+	var firstSize int64
+	var firstOversized bool
 	if agent == "codex" {
-		r := bufio.NewReader(j.boundedReader(reader))
-		first, err := readLifecycleLine(r)
-		var meta struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ID string `json:"id"`
-			} `json:"payload"`
+		first, firstSize, firstOversized, err = budget.InspectRecord(r, agentpkg.MaxOutputLine, func(record io.Reader) error {
+			return validateCodexTranscriptIdentity(record, id)
+		})
+		if err == io.EOF {
+			return errCodexTranscriptIdentity
 		}
-		if err != nil || json.Unmarshal(first, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != id {
-			return errors.New("Codex transcript does not match the recorded provider session")
+		if err != nil {
+			return err
 		}
-		reader = io.MultiReader(bytes.NewReader(first), r)
+	}
+	if offset > 0 && offset < firstSize {
+		return errors.New("provider transcript was truncated")
 	}
 	if offset > 0 && gz == nil && source != nil {
 		info, e := source.Stat()
 		if e != nil || info.Size() < offset {
 			return errors.New("provider transcript was truncated")
 		}
-		reader = source
 		if _, err := source.Seek(offset, io.SeekStart); err != nil {
 			return err
 		}
+		r.Reset(sourceReader)
 	} else if offset > 0 {
-		if _, err = io.CopyN(io.Discard, j.boundedReader(reader), offset); err != nil {
+		if err = budget.Replay(r, offset-firstSize); err != nil {
 			return fmt.Errorf("provider transcript was truncated: %w", err)
 		}
 	}
+	if offset > 0 {
+		first, firstSize = nil, 0
+	}
+	startOffset := offset
 	// Restore transcript context independently of hooks, including across the
 	// bounded import batches and journal reopen. A hook may describe a newer
 	// turn than the resumed transcript currently being imported.
@@ -842,10 +826,18 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 			}
 		}
 	}
-	r := bufio.NewReader(j.boundedReader(reader))
 	for count := 0; count < 500; count++ {
-		line, size, oversized, readErr := readNativeLifecycleLine(r)
-		if readErr == io.EOF && !oversized {
+		var line []byte
+		var size int64
+		var oversized bool
+		var readErr error
+		if firstSize > 0 {
+			line, size, oversized = first, firstSize, firstOversized
+			first, firstSize = nil, 0
+		} else {
+			line, size, oversized, readErr = budget.ReadRecord(r, agentpkg.MaxOutputLine)
+		}
+		if readErr == io.EOF {
 			if size == 0 {
 				return nil
 			}
@@ -855,13 +847,17 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 			}
 		}
 		if readErr != nil && readErr != io.EOF {
+			if errors.Is(readErr, lineio.ErrReadBudget) && offset > startOffset {
+				j.transcriptPending = true
+				return nil
+			}
 			return readErr
 		}
 		offset += size
 		event := SessionEvent{Type: "provider_event", Source: agent + "_transcript", SourceKey: "transcript", SourceOffset: offset, ProviderSessionID: id}
 		if oversized || readErr == io.EOF {
 			event.Type = "provider_warning"
-			event.Reason = "native transcript record exceeds 1 MiB; skipped"
+			event.Reason = "native transcript record exceeds 8 MiB; skipped"
 			if !oversized {
 				event.Reason = "unterminated native transcript record after provider exit; skipped"
 			}
@@ -940,7 +936,7 @@ func (j *lifecycleJournal) importTranscript(root *os.File, eggDir, cwd, id strin
 		}
 	}
 	if _, err = r.Peek(1); err != io.EOF {
-		if err != nil {
+		if err != nil && !errors.Is(err, lineio.ErrReadBudget) {
 			return err
 		}
 		j.transcriptPending = true
@@ -1032,7 +1028,7 @@ func (j *lifecycleJournal) importProviderHooks(root *os.File, spool, providerID,
 	var files []hookFile
 	for _, entry := range entries {
 		if j.readBudget != nil {
-			if err := j.readBudget.ctx.Err(); err != nil {
+			if err := j.readBudget.Err(); err != nil {
 				return providerID, err
 			}
 		}
@@ -1075,7 +1071,7 @@ func (j *lifecycleJournal) importProviderHooks(root *os.File, spool, providerID,
 		e := SessionEvent{Source: source, SourceKey: "hook:" + file.name, ProviderSessionID: providerID, Timestamp: file.modified.UTC().Format(time.RFC3339Nano)}
 		var data []byte
 		if info.Size() <= maxLifecycleRecord {
-			data, err = io.ReadAll(j.boundedReader(io.LimitReader(f, maxLifecycleRecord+1)))
+			data, err = io.ReadAll(j.readBudget.Wrap(io.LimitReader(f, maxLifecycleRecord+1)))
 		}
 		_ = f.Close()
 		if err != nil {

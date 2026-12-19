@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/ehrlich-b/wingthing/internal/cmdutil"
@@ -31,7 +30,7 @@ func (e *claudeStartupFailure) Error() string                              { ret
 func (e *claudeStartupFailure) Unwrap() error                              { return e.cause }
 func (e *claudeStartupFailure) LaunchDiagnostic() control.LaunchDiagnostic { return e.diagnostic }
 
-func claudeStartupError(ctx context.Context) error {
+func localWingStartupError(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -43,24 +42,25 @@ func claudeStartupError(ctx context.Context) error {
 	return nil
 }
 
-func missingClaudeWing(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
+// ensureClaudeWing only starts a missing runtime for the implicit local owner.
+func ensureClaudeWing(ctx context.Context, dir, clientName string) (*controlsocket.Client, error) {
+	return connectLocalWing(ctx, dir, controlsocket.Hello{Client: clientName}, clientName == "", nil)
 }
 
-// ensureClaudeWing returns the authenticated connection used for admission.
-// Only the implicit local owner may start a missing runtime. A handshake or
-// policy refusal is authoritative, and a live unready daemon is never restarted.
-func ensureClaudeWing(ctx context.Context, dir, clientName string) (*controlsocket.Client, error) {
+// connectLocalWing returns the authenticated connection used for admission.
+// A handshake or policy refusal is authoritative, and a live unready daemon
+// is never restarted.
+func connectLocalWing(ctx context.Context, dir string, hello controlsocket.Hello, autostart bool, onStart func()) (*controlsocket.Client, error) {
 	startup, cancel := context.WithTimeout(ctx, claudeWingStartupTimeout)
 	defer cancel()
-	client, err := controlsocket.Dial(startup, dir, controlsocket.Hello{Client: clientName})
-	if startupErr := claudeStartupError(startup); startupErr != nil {
+	client, err := controlsocket.Dial(startup, dir, hello)
+	if startupErr := localWingStartupError(startup); startupErr != nil {
 		if client != nil {
 			_ = client.Close()
 		}
 		return nil, startupErr
 	}
-	if err == nil || controlsocket.ExpectedWingID(ctx) != "" || clientName != "" || !missingClaudeWing(err) {
+	if err == nil || controlsocket.ExpectedWingID(ctx) != "" || !autostart || !errors.Is(err, controlsocket.ErrNoLocalWing) {
 		return client, err
 	}
 	// Load validates the selected channel and state before lifecycle mutations;
@@ -103,15 +103,15 @@ func ensureClaudeWing(ctx context.Context, dir, clientName string) (*controlsock
 		return nil, err
 	}
 	// Another caller may have completed startup while we waited for the lock.
-	client, err = controlsocket.Dial(startup, dir, controlsocket.Hello{})
-	if startupErr := claudeStartupError(startup); startupErr != nil {
+	client, err = controlsocket.Dial(startup, dir, hello)
+	if startupErr := localWingStartupError(startup); startupErr != nil {
 		cmdutil.CloseWithLog("daemon lifecycle lock", lock)
 		if client != nil {
 			_ = client.Close()
 		}
 		return nil, startupErr
 	}
-	if err == nil || !missingClaudeWing(err) {
+	if err == nil || !errors.Is(err, controlsocket.ErrNoLocalWing) {
 		cmdutil.CloseWithLog("daemon lifecycle lock", lock)
 		return client, err
 	}
@@ -139,6 +139,9 @@ func ensureClaudeWing(ctx context.Context, dir, clientName string) (*controlsock
 		return nil, fmt.Errorf("inspect daemon state: %w", err)
 	}
 	cmdutil.CloseWithLog("daemon lifecycle lock", lock)
+	if exited != nil && onStart != nil {
+		onStart()
+	}
 	// Release the lock once metadata is durable. All callers now wait for the
 	// same daemon, and cancelling one wait must not terminate another's runtime.
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -160,14 +163,14 @@ func ensureClaudeWing(ctx context.Context, dir, clientName string) (*controlsock
 		return &claudeStartupFailure{cause: fmt.Errorf("wing daemon exited before readiness; inspect %s", daemonctl.WingLogPath()), diagnostic: control.LaunchDiagnostic{Stage: "connect/startup", Reason: "startup_exited", PolicyOrigin: origin, PolicyPath: policyPath}}
 	}
 	for {
-		client, err = controlsocket.Dial(startup, dir, controlsocket.Hello{})
+		client, err = controlsocket.Dial(startup, dir, hello)
 		if err == nil {
 			return client, nil
 		}
 		if startup.Err() != nil {
 			return nil, fmt.Errorf("local wing readiness: %w; inspect %s", startup.Err(), daemonctl.WingLogPath())
 		}
-		if !missingClaudeWing(err) {
+		if !errors.Is(err, controlsocket.ErrNoLocalWing) {
 			return nil, err
 		}
 		if !procinfo.OwnedProcessIsAlive(pid) {

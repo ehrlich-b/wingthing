@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -229,5 +231,144 @@ func TestListReadyDiamond(t *testing.T) {
 	}
 	if !found {
 		t.Error("t-c should be ready after both deps are done")
+	}
+}
+
+func TestDependencyGraphs(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nodes  map[string][]string
+		reject string
+	}{
+		{"self", map[string][]string{"a": {"a"}}, "a"},
+		{"two-node", map[string][]string{"a": {"b"}, "b": {"a"}}, "b"},
+		{"three-node", map[string][]string{"a": {"b"}, "b": {"c"}, "c": {"a"}}, "c"},
+		{"repeated-and-unknown", map[string][]string{"a": {"missing", "missing"}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openDependencyTestStore(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			if err := s.CreateTask(&Task{ID: "unrelated", RunAt: now}); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"a", "b", "c"} {
+				deps, ok := tc.nodes[id]
+				if !ok {
+					continue
+				}
+				encoded, _ := json.Marshal(deps)
+				value := string(encoded)
+				err := s.CreateTask(&Task{ID: id, RunAt: now, DependsOn: &value})
+				if id == tc.reject {
+					if err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), "cycle") {
+						t.Fatalf("task %s: got %v, want scoped cycle error", id, err)
+					}
+				} else if err != nil {
+					t.Fatalf("task %s: %v", id, err)
+				}
+			}
+			ready, err := s.ListReady(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ready) != 1 || ready[0].ID != "unrelated" {
+				t.Fatalf("ready = %v, want only unrelated", ready)
+			}
+		})
+	}
+}
+
+func TestDependencyValidDiamond(t *testing.T) {
+	s := openDependencyTestStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, n := range []struct {
+		id   string
+		deps []string
+	}{{"root", nil}, {"left", []string{"root"}}, {"right", []string{"root"}}, {"tip", []string{"left", "right", "left"}}} {
+		var deps *string
+		if n.deps != nil {
+			b, _ := json.Marshal(n.deps)
+			v := string(b)
+			deps = &v
+		}
+		if err := s.CreateTask(&Task{ID: n.id, RunAt: now, DependsOn: deps}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stage := range []struct {
+		want string
+		done []string
+	}{{"root", nil}, {"left,right", []string{"root"}}, {"tip", []string{"left", "right"}}} {
+		for _, id := range stage.done {
+			if err := s.UpdateTaskStatus(id, "done"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ready, err := s.ListReady(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, task := range ready {
+			ids = append(ids, task.ID)
+		}
+		sort.Strings(ids)
+		if got := strings.Join(ids, ","); got != stage.want {
+			t.Fatalf("ready = %q, want %q", got, stage.want)
+		}
+	}
+}
+
+func openDependencyTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "tasks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func TestDependencyCompetingWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := s.CreateTask(&Task{ID: "dependency", RunAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := other.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE tasks SET what = 'locked' WHERE id = 'dependency'"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	deps := `["dependency"]`
+	go func() { result <- s.CreateTask(&Task{ID: "dependent", RunAt: now, DependsOn: &deps}) }()
+	select {
+	case err := <-result:
+		t.Fatalf("insert completed while writer held lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("insert after competing writer: %v", err)
+	}
+	ready, err := s.ListReady(now)
+	if err != nil || len(ready) != 1 || ready[0].ID != "dependency" {
+		t.Fatalf("ready=%v err=%v", ready, err)
 	}
 }

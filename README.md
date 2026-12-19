@@ -67,6 +67,16 @@ codex mcp add wingthing -- wt mcp stdio --client codex
 claude mcp add --scope user wingthing -- wt mcp stdio --client claude
 ```
 
+Check the local daemon before starting a session:
+
+```bash
+wt wing status --json
+# {"running":true,"pid":12345,"state":"local"}
+```
+
+A stopped daemon returns `{"running":false}`. The JSON check reads local
+metadata without contacting the relay.
+
 Restart the client and ask it to call `wingthing_capabilities`. It can then
 start persistent agent terminals (`agent_start`), submit headless runs and read
 their results without parsing terminal output (`agent_run`, `agent_result`), and

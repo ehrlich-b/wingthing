@@ -35,6 +35,14 @@ func (s *Store) UpsertAgent(a *Agent) error {
 	return nil
 }
 
+// InsertDiscoveredAgent preserves existing configuration and health data.
+func (s *Store) InsertDiscoveredAgent(a *Agent) error {
+	_, err := s.db.Exec(`INSERT INTO agents (name, adapter, command, context_window)
+		VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING`,
+		a.Name, a.Adapter, a.Command, a.ContextWindow)
+	return err
+}
+
 func (s *Store) GetAgent(name string) (*Agent, error) {
 	a := &Agent{}
 	err := s.db.QueryRow(`SELECT name, adapter, command, context_window, default_isolation, healthy, health_checked, config_json

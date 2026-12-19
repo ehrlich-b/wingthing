@@ -527,7 +527,7 @@ func exerciseMCPRunClientExit(t *testing.T) {
 	receive, output := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeLocalWingClient(t.Context(), "test", filepath.Join(alias, filepath.Base(f.server.Cfg.Dir)), "", "", false, input, output)
+		done <- ServeLocalWingClient(t.Context(), "test", filepath.Join(alias, filepath.Base(f.server.Cfg.Dir)), "", "", false, "full", input, output)
 	}()
 	defer receive.Close()
 	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"agent_run","arguments":{"agent":"claude","prompt":"durable request"}}}` + "\n"

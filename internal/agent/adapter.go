@@ -46,3 +46,23 @@ func runHealthCheck(timeout time.Duration, command string, args ...string) error
 	}
 	return nil
 }
+
+// NewDefaultAdapter returns the headless adapter with its provider defaults.
+func NewDefaultAdapter(name string) Agent {
+	switch name {
+	case "ollama":
+		return NewOllama("", 0)
+	case "gemini":
+		return NewGemini("", 0)
+	case "hermes":
+		return NewHermes(0)
+	case "codex":
+		return NewCodex(0)
+	case "cursor":
+		return NewCursor(0)
+	case "opencode":
+		return NewOpenCode(0)
+	default:
+		return NewClaude(0)
+	}
+}

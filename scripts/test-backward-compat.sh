@@ -2,7 +2,7 @@
 set -eu
 
 if [ -z "${WT_COMPAT_BASELINE_REF:-}" ]; then
-    for baseline_ref in v0.144.1 v0.147.0; do
+    for baseline_ref in v0.144.1 v0.147.0 v0.149.5; do
         WT_COMPAT_BASELINE_REF="$baseline_ref" "$0"
     done
     exit 0

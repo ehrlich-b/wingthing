@@ -33,7 +33,7 @@ var scopedParentTools = append(append([]string{}, conversationBrokerTools...),
 
 // Coordinator authority is explicit at launch and kept in protected wing state.
 // It intersects the same owner grants, path ceilings and finite spawn bounds.
-var coordinatorParentTools = append(append([]string{}, scopedParentTools...), "agent_list", "terminal_list", "session_pin", "session_report")
+var coordinatorParentTools = append(append([]string{}, scopedParentTools...), "agent_runs", "agent_list", "terminal_list", "session_pin", "session_report")
 
 func sealMailboxPolicy(cfg *config.Config, policy *egg.EggConfig) error {
 	state := wingpolicy.CanonicalPolicyPath(cfg.Dir)
@@ -233,7 +233,7 @@ func (m *wingMailboxes) call(ctx context.Context, reg conversationBrokerRegistra
 		}
 		if reg.Scoped && reg.Role == "coordinator" && call.Method == "initialize" {
 			if result, ok := response.Result.(map[string]any); ok {
-				result["instructions"] = "You are the coordinator node. Call wing_list and use qualified wing IDs to inspect agents with agent_list and sessions with terminal_list, including work started outside this coordinator's child tree. Read session_read or conversation_read, and send bounded messages with session_prompt. Captured workspace ceilings, current grants and ownership still apply. Local worker launches stay inside the coordinator workspace; remote paths belong to their owning wing."
+				result["instructions"] = "You are the coordinator node. Call wing_list and use qualified wing IDs to inspect runs with agent_runs and sessions with terminal_list, including work started outside this coordinator's child tree. Read session_read or conversation_read, and send bounded messages with session_prompt. Captured workspace ceilings, current grants and ownership still apply. Local worker launches stay inside the coordinator workspace; remote paths belong to their owning wing."
 			}
 		}
 		if reg.Scoped && call.Method == "tools/list" {

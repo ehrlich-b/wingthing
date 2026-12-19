@@ -3,6 +3,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"github.com/ehrlich-b/wingthing/internal/config"
 	"github.com/ehrlich-b/wingthing/internal/onboarding"
 	"github.com/spf13/cobra"
 )
@@ -11,17 +14,25 @@ func setupCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{Use: "setup", Short: "Detect local agents and show their user-terminal setup commands", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			agents := onboarding.Discover()
+			agents := onboarding.DiscoverRegistered()
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(agents)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Local PATH detection only; provider authentication is separate. Open wt, then a for setup.")
+			out := cmd.OutOrStdout()
+			binary := config.BinaryName()
+			fmt.Fprintf(out, "Install and sign in to your agent in a terminal. Start a local wing with %s wing start --local-only.\n", binary)
 			for _, a := range agents {
 				found := a.Path
 				if found == "" {
 					found = "not installed"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n  Source: %s\n  Installer (explicit user consent required): %s\n", a.Name, found, a.Source, a.Installer)
+				fmt.Fprintf(out, "%s: %s\n", a.Name, found)
+				if a.Installer != "" {
+					fmt.Fprintf(out, "  Source: %s\n  Install: %s\n  Sign in: %s %s\n", a.Source, a.Installer, a.ID, strings.Join(a.Login, " "))
+				}
+				if a.ID == "claude" || a.ID == "codex" {
+					fmt.Fprintf(out, "  MCP setup: %s mcp install %s\n", binary, a.ID)
+				}
 			}
 			return nil
 		}}

@@ -45,6 +45,15 @@ func (c *Config) ProviderDataHome() string {
 }
 
 func Load() (*Config, error) {
+	return load(true)
+}
+
+// ReadConfig reads settings without initializing state or assigning a wing ID.
+func ReadConfig() (*Config, error) {
+	return load(false)
+}
+
+func load(initialize bool) (*Config, error) {
 	dir, err := StateDir()
 	if err != nil {
 		return nil, err
@@ -60,11 +69,13 @@ func Load() (*Config, error) {
 			return nil, err
 		}
 	}
-	if err := ensureStateDirectory(dir); err != nil {
-		return nil, err
-	}
-	if err := claimPreviewDirectory(dir); err != nil {
-		return nil, err
+	if initialize {
+		if err := ensureStateDirectory(dir); err != nil {
+			return nil, err
+		}
+		if err := claimPreviewDirectory(dir); err != nil {
+			return nil, err
+		}
 	}
 
 	cfg := &Config{
@@ -77,33 +88,26 @@ func Load() (*Config, error) {
 	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			cfg.WingID, err = defaultWingID(dir)
-			if err != nil {
-				return nil, err
-			}
-			cfg.Hostname = defaultHostname()
-			cfg.setStandardVars()
-			return cfg, nil
+	if err == nil {
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse config: %w", err)
 		}
+	} else if !os.IsNotExist(err) {
 		return nil, fmt.Errorf("read config: %w", err)
-	}
-
-	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	if err := ValidatePreviewRelay(cfg.RoostURL); err != nil {
 		return nil, err
 	}
-	cfg.Dir = dir
 	if cfg.Vars == nil {
 		cfg.Vars = make(map[string]string)
 	}
 	if !wingIDRegex.MatchString(cfg.WingID) {
-		cfg.WingID, err = defaultWingID(dir)
-		if err != nil {
-			return nil, err
+		cfg.WingID = ""
+		if initialize {
+			cfg.WingID, err = defaultWingID(dir)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	cfg.Hostname = defaultHostname()

@@ -187,27 +187,16 @@ func actionArgs(act action, remotes map[string]config.Remote) ([]string, error) 
 	if act.kind == runAttach {
 		return runAttachArgs(act.run), nil
 	}
-	var prefix []string
+	var attachProfile config.Remote
 	if act.row.generation != "" && act.row.machine != "local" {
 		profile, exists := remotes[act.row.machine]
 		if !exists || profile != act.row.identity.profile {
 			return nil, fmt.Errorf("Cancelled: saved profile %s changed or was removed; select the current machine before acting", act.row.machine)
 		}
-		prefix = remotepkg.ProfileArgs(profile)
+		attachProfile = profile
 	}
 	if act.attach {
-		ref := act.row.ID
-		if act.row.machine != "local" && len(prefix) == 0 {
-			ref = act.row.machine + ":" + ref
-		}
-		args := append(prefix, "attach")
-		if act.readOnly {
-			args = append(args, "--read-only")
-		}
-		if act.takeover {
-			args = append(args, "--takeover")
-		}
-		return append(args, "--", ref), nil
+		return attachActionArgs(act.row.machine, act.row.ID, attachProfile, act.readOnly, act.takeover)
 	}
 	var args []string
 	if act.row.machine != "local" {
@@ -237,6 +226,28 @@ func actionArgs(act action, remotes map[string]config.Remote) ([]string, error) 
 		return nil, fmt.Errorf("unknown dashboard action")
 	}
 	return args, nil
+}
+
+func attachActionArgs(machine, session string, profile config.Remote, readOnly, takeover bool) ([]string, error) {
+	args := []string{"attach"}
+	if machine != "local" {
+		session = machine + ":" + session
+		if profile.SSHTarget != "" {
+			// Carry the route already verified for this row into the attach child.
+			wire, err := json.Marshal(profile)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, "--remote-profile", string(wire))
+		}
+	}
+	if readOnly {
+		args = append(args, "--read-only")
+	}
+	if takeover {
+		args = append(args, "--takeover")
+	}
+	return append(args, "--", session), nil
 }
 
 // Dashboard argv has a canonical literal transport prefix. Recheck its saved

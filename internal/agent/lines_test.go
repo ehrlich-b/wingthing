@@ -19,7 +19,7 @@ import (
 	"github.com/ehrlich-b/wingthing/internal/testsocket"
 )
 
-const oversizedTestLine = 3 * 1024 * 1024
+const oversizedTestLine = MaxOutputLine + 1
 
 func sizedEvent(prefix, suffix string, size int) string {
 	return prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
@@ -40,14 +40,14 @@ func checkAgentWarning(t *testing.T, warnings *bytes.Buffer, provider string, si
 		Level      string `json:"level"`
 		Message    string `json:"msg"`
 		Provider   string `json:"provider"`
-		ByteLength int    `json:"byte_length"`
+		ByteLength int    `json:"record_bytes"`
 		Limit      int    `json:"limit"`
 	}
 	decoder := json.NewDecoder(warnings)
 	if err := decoder.Decode(&warning); err != nil {
 		t.Fatalf("decode warning: %v", err)
 	}
-	if warning.Level != "WARN" || warning.Message != "agent event skipped" || warning.Provider != provider || warning.ByteLength != size || warning.Limit != maxProviderLine {
+	if warning.Level != "WARN" || warning.Message != "oversized agent event skipped" || warning.Provider != provider || warning.ByteLength != size || warning.Limit != MaxOutputLine {
 		t.Fatalf("warning = %+v", warning)
 	}
 	var extra any
@@ -78,6 +78,28 @@ func runFakeProvider(t *testing.T, provider Agent, data string) *Stream {
 		}
 	}
 	return stream
+}
+
+func TestCodexLongJSONThenCompletion(t *testing.T) {
+	for _, size := range []int{1 << 20, 8 << 20} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			const prefix, suffix = `{"type":"item.completed","item":{"type":"agent_message","text":"`, `"}}`
+			line := sizedEvent(prefix, suffix, size)
+			completion := `{"type":"turn.completed","usage":{"input_tokens":123,"output_tokens":45}}`
+			stream := runFakeProvider(t, NewCodex(0), line+"\n"+completion+"\n")
+			if err := stream.Err(); err != nil {
+				t.Fatalf("successful provider returned an error: %v", err)
+			}
+			want := strings.Repeat("x", size-len(prefix)-len(suffix))
+			if got := stream.Text(); got != want {
+				t.Fatalf("retained %d response bytes, want %d", len(got), len(want))
+			}
+			if input, output := stream.Tokens(); input != 123 || output != 45 {
+				t.Fatalf("completion usage = %d/%d, want 123/45", input, output)
+			}
+			t.Logf("parsed %d-byte JSON line and completion usage 123/45", size)
+		})
+	}
 }
 
 func TestProviderStreamsOversizedEvents(t *testing.T) {
@@ -149,16 +171,25 @@ func TestProviderStreamsOversizedEvents(t *testing.T) {
 				if got := [2]int{input, output}; got != tc.wantTokens {
 					t.Fatalf("tokens = %v, want %v", got, tc.wantTokens)
 				}
-				checkAgentWarning(t, warnings, tc.name, oversizedTestLine)
+				checkAgentWarning(t, warnings, tc.name, oversizedTestLine+2)
 			})
 			t.Run("final", func(t *testing.T) {
 				warnings := captureAgentWarnings(t)
 				stream := runFakeProvider(t, tc.provider, tc.final)
-				err := stream.Err()
-				if err == nil || !strings.Contains(err.Error(), "final") || !strings.Contains(err.Error(), tc.name) || !strings.Contains(err.Error(), fmt.Sprint(oversizedTestLine)) || strings.Contains(err.Error(), "Scanner") {
-					t.Fatalf("final error = %v, want provider and original size", err)
+				if err := stream.Err(); err != nil {
+					t.Fatalf("oversized final event failed the run: %v", err)
 				}
-				checkAgentWarning(t, warnings, tc.name, oversizedTestLine)
+				if tc.name == "codex" {
+					if in, out := stream.Tokens(); in != 123 || out != 45 {
+						t.Fatalf("completion usage = %d/%d, want 123/45", in, out)
+					}
+					checkAgentWarning(t, warnings, tc.name, oversizedTestLine+1)
+				} else {
+					if stream.Text() != tc.wantText {
+						t.Fatalf("retained text = %q, want %q", stream.Text(), tc.wantText)
+					}
+					checkAgentWarning(t, warnings, tc.name, oversizedTestLine)
+				}
 			})
 		})
 	}
@@ -168,7 +199,7 @@ func TestReadProviderLinesBoundaries(t *testing.T) {
 	for _, ending := range []string{"\n", "\r\n", "", "\r"} {
 		t.Run(fmt.Sprintf("ending_%q", ending), func(t *testing.T) {
 			warnings := captureAgentWarnings(t)
-			want := strings.Repeat("x", maxProviderLine)
+			want := strings.Repeat("x", MaxOutputLine)
 			var lines []string
 			err := readProviderLines(strings.NewReader("\nshort\r\n"+want+ending), "gemini", func(line string) { lines = append(lines, line) })
 			if err != nil {
@@ -184,7 +215,7 @@ func TestReadProviderLinesBoundaries(t *testing.T) {
 	}
 }
 
-func TestReadProviderLinesLaterFinalReplacesSkippedResponse(t *testing.T) {
+func TestReadProviderLinesContinuesAfterSkippedResponse(t *testing.T) {
 	warnings := captureAgentWarnings(t)
 	oversized := sizedEvent(`{"type":"item.completed","item":{"type":"agent_message","text":"`, `"}}`, oversizedTestLine)
 	final := `{"type":"item.completed","item":{"type":"agent_message","text":"done"}}`
@@ -195,7 +226,7 @@ func TestReadProviderLinesLaterFinalReplacesSkippedResponse(t *testing.T) {
 	if !reflect.DeepEqual(lines, []string{final}) {
 		t.Fatalf("lines = %q, want final only", lines)
 	}
-	checkAgentWarning(t, warnings, "codex", oversizedTestLine)
+	checkAgentWarning(t, warnings, "codex", oversizedTestLine+1)
 }
 
 func TestProviderOversizedFinalPreservesCommandError(t *testing.T) {
@@ -221,43 +252,10 @@ func TestProviderOversizedFinalPreservesCommandError(t *testing.T) {
 		}
 	}
 	err = stream.Err()
-	if err == nil || !strings.Contains(err.Error(), "provider failed") || !strings.Contains(err.Error(), "exit status 7") || !strings.Contains(err.Error(), fmt.Sprint(oversizedTestLine)) {
-		t.Fatalf("error = %v, want exit diagnostics and oversized final size", err)
+	if err == nil || !strings.Contains(err.Error(), "provider failed") || !strings.Contains(err.Error(), "exit status 7") {
+		t.Fatalf("error = %v, want exit diagnostics", err)
 	}
 	checkAgentWarning(t, warnings, "codex", oversizedTestLine)
-}
-
-func TestReadProviderLinesOversizedTextAndUsage(t *testing.T) {
-	for _, tc := range []struct {
-		provider string
-		prefix   string
-		suffix   string
-	}{
-		{"claude", `{"message":{"content":[{"text":"`, `","type":"text"}]},"type":"assistant"}`},
-		{"cursor", `{"delta":{"text":"`, `","type":"text_delta"},"type":"content_block_delta"}`},
-		{"codex", `{"padding":"`, `","type":"turn.completed","usage":{"input_tokens":123,"output_tokens":45}}`},
-	} {
-		t.Run(tc.provider, func(t *testing.T) {
-			warnings := captureAgentWarnings(t)
-			line := sizedEvent(tc.prefix, tc.suffix, oversizedTestLine)
-			err := readProviderLines(strings.NewReader(line), tc.provider, func(string) { t.Fatal("oversized line was passed to parser") })
-			if err == nil || !strings.Contains(err.Error(), fmt.Sprint(oversizedTestLine)) {
-				t.Fatalf("error = %v, want oversized final event", err)
-			}
-			checkAgentWarning(t, warnings, tc.provider, oversizedTestLine)
-		})
-	}
-}
-
-func TestEventMetadataIgnoresPayloadTypes(t *testing.T) {
-	line := `{"item":{"text":"escaped \"type\":\"agent_message\" \\ tail","nested":{"type":"agent_message"},"type":"command_execution"},"type":"item.completed"}`
-	var metadata eventMetadata
-	for i := range line {
-		metadata.read([]byte(line[i : i+1]))
-	}
-	if metadata.required("codex", true) != [2]bool{} {
-		t.Fatal("tool output was classified as a final response")
-	}
 }
 
 type failingProviderReader struct{ err error }
