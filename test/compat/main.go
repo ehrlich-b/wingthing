@@ -168,6 +168,8 @@ func readCommandHelp(binary string, path []string) (commandHelp, error) {
 			}
 			inAliases = false
 		}
+		// Examples may pass an agent its own flags after --.
+		line, _, _ = strings.Cut(line, " -- ")
 		for _, match := range flagPattern.FindAllStringSubmatch(line, -1) {
 			flag := strings.TrimSpace(match[0])
 			flag = strings.Trim(flag, " ,")
