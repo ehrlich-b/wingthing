@@ -61,7 +61,7 @@ function section(title, rows, limit, draw) {
 }
 function needCard(s) {
     const r = request(s), command = r.command || requestedCommand(s.lifecycle?.reason);
-    return '<article class="home-need" data-k="' + esc(s.wing_id + '/' + s.id) + '"><div><h3 title="' + esc(sessionDisplayName(s)) + '">' + esc(sessionDisplayName(s)) + '</h3><p>' + (command ? 'Wants to run a command on ' : 'Wants an answer on ') + esc(machineName(wingOf(s.wing_id))) + '.</p>' + '<pre class="home-commands" aria-hidden="' + !command + '" title="' + esc(command || '') + '">' + (command ? '<i>$ </i>' + esc(command) : '') + '</pre>' + '</div><button type="button" class="pp-btn pp-btn-ink" data-takeover="' + esc(s.wing_id + '/' + s.id) + '">Answer</button></article>';
+    return '<article class="home-need" data-k="' + esc(s.wing_id + '/' + s.id) + '"><div><h3 title="' + esc(sessionDisplayName(s)) + '">' + esc(sessionDisplayName(s)) + '</h3><p>' + (command ? 'Wants to run a command on ' : 'Wants an answer on ') + esc(machineName(wingOf(s.wing_id))) + '.</p>' + '<pre class="home-commands" aria-hidden="' + !command + '" title="' + esc(command || '') + '">' + (command ? '<i>$ </i>' + esc(command) : '') + '</pre>' + '</div><a class="pp-btn pp-btn-ink" href="' + sessionHref(s) + '">Answer</a></article>';
 }
 function row(s) {
     const st = sessionState(s), last = lines(s).filter(l => l.who === 'agent').pop();
