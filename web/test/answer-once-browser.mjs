@@ -1,4 +1,3 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +8,12 @@ import { createServer } from 'vite';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(import.meta.url);
 
-test('answer from home stays in reader and checks the original dropped response without losing a typed draft', { timeout: 60000 }, async () => {
+async function run() {
     const bundle = await require('esbuild').build({ entryPoints: [root + '/test/support/send-fixture.js'], bundle: true, write: false, format: 'iife', platform: 'browser' });
     const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, logLevel: 'silent' });
     await server.listen();
     const origin = server.resolvedUrls.local[0].replace(/\/$/, '');
-    const browser = await chromium.launch({ headless: true });
+    const browser = await chromium.launch({ headless: true }).catch(async error => { await server.close(); throw error; });
     const context = await browser.newContext({ viewport: { width: 375, height: 812 } });
     const calls = [], frames = [], sockets = [], errors = [];
     let allowReceipt = false;
@@ -99,4 +98,6 @@ test('answer from home stays in reader and checks the original dropped response 
         assert.equal(sockets.filter(url => /pty|terminal/i.test(url)).length, 0);
         assert.deepEqual(errors, []);
     } finally { await context.close(); await browser.close(); await server.close(); }
-});
+}
+
+if (!process.env.NODE_TEST_CONTEXT) await run();

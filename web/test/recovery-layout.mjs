@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, mkdirSync } from 'node:fs';
 import { chromium } from 'playwright';
+async function run() {
 const browser = await chromium.launch({headless:true});
 try {
     const page = await browser.newPage({viewport:{width:375,height:430}});
@@ -14,3 +15,6 @@ try {
     assert.equal(metrics.white, 'normal');
     if (process.env.WT_LAYOUT_EVIDENCE) { mkdirSync(process.env.WT_LAYOUT_EVIDENCE,{recursive:true}); await page.screenshot({path:process.env.WT_LAYOUT_EVIDENCE+'/keyboard-375.png'}); }
 } finally { await browser.close(); }
+}
+
+if (!process.env.NODE_TEST_CONTEXT) await run();
